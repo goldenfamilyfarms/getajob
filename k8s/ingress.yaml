@@ -1,0 +1,43 @@
+# Ingress — routes external traffic to frontend and API
+# For local: use `minikube addons enable ingress` or k3s built-in traefik
+# For cloud: replace with ALB (AWS) or Application Gateway (Azure) annotations
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: getajob-ingress
+  namespace: getajob
+  labels:
+    app.kubernetes.io/part-of: getajob
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "86400"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "86400"
+    nginx.ingress.kubernetes.io/websocket-services: "getajob-api"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: getajob.local
+      http:
+        paths:
+          # API and WebSocket traffic
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: getajob-api
+                port:
+                  number: 8000
+          - path: /ws
+            pathType: Prefix
+            backend:
+              service:
+                name: getajob-api
+                port:
+                  number: 8000
+          # Frontend (catch-all)
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: getajob-frontend
+                port:
+                  number: 3000

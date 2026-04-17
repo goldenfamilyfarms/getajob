@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: getajob-config
+  namespace: getajob
+  labels:
+    app.kubernetes.io/part-of: getajob
+data:
+  GETAJOB_DB_PATH: "/app/data/automation_platform.db"
+  GETAJOB_DEBUG: "false"
+  GETAJOB_HOST: "0.0.0.0"
+  GETAJOB_PORT: "8000"
+  GETAJOB_CORS_ORIGINS: '["http://localhost:3000","http://getajob.local"]'

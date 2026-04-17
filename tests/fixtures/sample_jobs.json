@@ -1,0 +1,5 @@
+[
+    {"company": "Acme Corp", "role": "Senior SWE", "job_url": "https://example.com/job/1", "source": "linkedin"},
+    {"company": "Beta Inc", "role": "Staff Engineer", "job_url": "https://example.com/job/2", "source": "linkedin"},
+    {"company": "Gamma LLC", "role": "SRE", "job_url": "https://example.com/job/3", "source": "manual"}
+]

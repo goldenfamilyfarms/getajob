@@ -24,6 +24,8 @@ dependencies = [
     "httpx>=0.27,<1",
     "alembic>=1.13,<2",
     "cryptography>=42.0,<44",
+    "fastapi>=0.111,<1",
+    "uvicorn[standard]>=0.30,<1",
 ]
 
 [project.optional-dependencies]
@@ -37,8 +39,8 @@ dev = [
 autoplatform = "automation_platform.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["automation_platform*"]
+include = ["automation_platform*", "autofill_pw*", "api*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "automation_platform"]
+testpaths = ["tests", "automation_platform", "autofill_pw/tests"]
 asyncio_mode = "auto"

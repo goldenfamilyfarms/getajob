@@ -1,10 +1,10 @@
 """Applicant configuration and registry.
 
-Pydantic-based ApplicantConfig and ApplicantProfile models migrated from
-pw_autofill/config.py and pw_autofill/registry.py. Includes resume parsing,
-config loading, and applicant registry lookup.
+ApplicantConfig is imported from the shared models layer.
+ApplicantProfile remains a Pydantic model defined here.
+Includes resume parsing, config loading, and applicant registry lookup.
 
-Validates: Requirements 1.4, 15.5, 39.4
+Validates: Requirements 1.3, 1.4, 12.1, 15.5, 39.4
 """
 
 from __future__ import annotations
@@ -16,43 +16,12 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from automation_platform.core.safety import SafetyController
+from automation_platform.core.shared_models import ApplicantConfig
 
 
 # ---------------------------------------------------------------------------
 # Pydantic models
 # ---------------------------------------------------------------------------
-
-
-class ApplicantConfig(BaseModel):
-    """All data needed to fill job application forms.
-
-    Migrated from the ``pw_autofill.config.ApplicantConfig`` dataclass to a
-    Pydantic ``BaseModel`` with typed fields and validation.
-    """
-
-    first_name: str
-    last_name: str
-    email: str
-    phone: str
-    resume_path: str
-    location: str = ""
-    country: str = ""
-    linkedin: str = ""
-    github: str = ""
-    current_company: str = ""
-    current_title: str = ""
-    gate_email: str = ""
-    gate_password: str = ""  # Encrypted at rest via SafetyController
-
-    # Optional overrides for dropdown/custom questions
-    dropdown_answers: dict[str, str] = {}
-    extra_answers: dict[str, str] = {}
-    custom_answers: dict[str, str] = {}
-
-    # Retry settings
-    retry_max: int = 3
-    retry_delay: float = 2.0
-    timeout: int = 30000  # ms for Playwright
 
 
 class ApplicantProfile(BaseModel):
