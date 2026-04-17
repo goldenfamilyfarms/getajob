@@ -37,5 +37,17 @@ reports/
 # Alembic migration cache
 alembic/__pycache__/
 
-# Node modules (for MCP server)
+# Node modules (for MCP server and frontend)
 node_modules/
+frontend/dist/
+frontend/node_modules/
+
+# Docker
+*.tar
+
+# Kubernetes secrets (never commit)
+k8s/*-secret*.yaml
+k8s/overlays/*/secrets/
+
+# Cloudflare tunnel credentials
+.cloudflared/

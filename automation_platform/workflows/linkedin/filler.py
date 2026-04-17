@@ -29,7 +29,7 @@ from pathlib import Path
 from playwright.async_api import Page
 
 from automation_platform.core.retry import RetryHandler, StepResult, WorkflowStatus
-from automation_platform.workflows.linkedin.applicant import ApplicantConfig
+from automation_platform.core.shared_models import ApplicantConfig
 from automation_platform.workflows.linkedin.fields import (
     FieldLocator,
     LocatorStrategy,

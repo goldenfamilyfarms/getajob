@@ -12,8 +12,11 @@ from __future__ import annotations
 import asyncio
 import enum
 import logging
+import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, TypeVar
+
+T = TypeVar("T")
 
 logger = logging.getLogger(__name__)
 
@@ -164,3 +167,54 @@ class RetryHandler:
             attempts=total_attempts,
             error_details=error_details,
         )
+
+
+# ---------------------------------------------------------------------------
+# Synchronous retry — consolidated from autofill_pw/retry.py
+# ---------------------------------------------------------------------------
+
+
+class ElementNotFoundError(Exception):
+    """Raised when a target element cannot be found in the accessibility snapshot."""
+
+
+def with_retry(
+    fn: Callable[[], T],
+    max_attempts: int = 3,
+    backoff: float = 2.0,
+    retryable: tuple[type[Exception], ...] = (TimeoutError, ElementNotFoundError),
+) -> T:
+    """Execute *fn* with exponential backoff retry on transient errors.
+
+    On each retryable failure the delay doubles:
+    ``delay = backoff * 2 ** (attempt - 1)``
+
+    Logs each retry attempt with attempt number, context, and error message.
+    Raises the last exception if all *max_attempts* are exhausted.
+    """
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return fn()
+        except retryable as exc:
+            last_exc = exc
+            if attempt < max_attempts:
+                delay = backoff * (2 ** (attempt - 1))
+                logger.warning(
+                    "Attempt %d/%d failed (%s: %s) — retrying in %.1fs",
+                    attempt,
+                    max_attempts,
+                    type(exc).__name__,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+            else:
+                logger.error(
+                    "All %d attempts exhausted (%s: %s)",
+                    max_attempts,
+                    type(exc).__name__,
+                    exc,
+                )
+    # Only reached when max_attempts >= 1 and all attempts failed.
+    raise last_exc  # type: ignore[misc]
