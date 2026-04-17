@@ -1,0 +1,41 @@
+# Environment and secrets
+.env
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Database
+*.db
+*.db-journal
+data/platform.db
+
+# Playwright browser profiles (contain session cookies)
+.playwright-profile*/
+.playwright-mcp/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Reports and logs (generated at runtime)
+logs/
+reports/
+
+# Alembic migration cache
+alembic/__pycache__/
+
+# Node modules (for MCP server)
+node_modules/

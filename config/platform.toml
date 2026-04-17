@@ -1,0 +1,95 @@
+# Platform-level static defaults.
+# These are the lowest-priority config layer.
+# Override via user profiles, workflow configs, env vars, or learned runtime data.
+
+[platform]
+db_path = "data/platform.db"
+log_level = "INFO"
+log_dir = "logs"
+data_dir = "data"
+reports_dir = "reports"
+config_dir = "config"
+
+[platform.smtp]
+host = ""
+port = 587
+user = ""
+# password resolved from env var AUTOPLATFORM_SMTP_PASSWORD
+
+[workflows.linkedin]
+enabled = true
+max_pages = 3
+max_scan = 20
+max_apply = 5
+max_submit = 5
+submit_delay = 5.0
+headless = false
+us_only = false
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.book_preparation]
+enabled = true
+chunk_size = 50
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.notebooklm]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.notion_sync]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.daily_synthesis]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.meeting_to_action]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.learning_pipeline]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.job_search_os]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.weekly_review]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.content_capture]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.interview_prep]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.bootstrap]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.notion_maintenance]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
+
+[workflows.command_center]
+enabled = true
+retry_max = 3
+retry_backoff = 2.0
