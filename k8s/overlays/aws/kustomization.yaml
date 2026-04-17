@@ -1,0 +1,37 @@
+# AWS EKS overlay
+# Usage: kubectl apply -k k8s/overlays/aws/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../  # Base manifests
+
+patches:
+  # Patch ingress for AWS ALB
+  - target:
+      kind: Ingress
+      name: getajob-ingress
+    patch: |
+      - op: add
+        path: /metadata/annotations/kubernetes.io~1ingress.class
+        value: alb
+      - op: add
+        path: /metadata/annotations/alb.ingress.kubernetes.io~1scheme
+        value: internet-facing
+      - op: add
+        path: /metadata/annotations/alb.ingress.kubernetes.io~1target-type
+        value: ip
+      - op: add
+        path: /metadata/annotations/alb.ingress.kubernetes.io~1listen-ports
+        value: '[{"HTTPS":443}]'
+      - op: add
+        path: /metadata/annotations/alb.ingress.kubernetes.io~1certificate-arn
+        value: REPLACE_WITH_ACM_CERT_ARN
+      - op: remove
+        path: /metadata/annotations/pass
+
+configMapGenerator:
+  - name: getajob-config
+    behavior: merge
+    literals:
+      - GETAJOB_CORS_ORIGINS=["https://getajob.yourdomain.com"]

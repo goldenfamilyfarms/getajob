@@ -1,0 +1,88 @@
+# Cloudflare Tunnel — enables access from work laptop through corporate proxy
+# 
+# Setup:
+#   1. Install cloudflared: winget install Cloudflare.cloudflared
+#   2. Login: cloudflared tunnel login
+#   3. Create tunnel: cloudflared tunnel create getajob
+#   4. Route DNS: cloudflared tunnel route dns getajob getajob.yourdomain.com
+#   5. Deploy this manifest: kubectl apply -f k8s/cloudflare-tunnel.yaml
+#
+# The tunnel creates an outbound-only HTTPS connection from your cluster
+# to Cloudflare's edge. No inbound ports needed — works through any
+# corporate proxy/firewall since it's standard outbound HTTPS.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflare-tunnel
+  namespace: getajob
+  labels:
+    app.kubernetes.io/name: cloudflare-tunnel
+    app.kubernetes.io/part-of: getajob
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cloudflare-tunnel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cloudflare-tunnel
+    spec:
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:latest
+          args:
+            - tunnel
+            - --config
+            - /etc/cloudflared/config.yaml
+            - run
+          volumeMounts:
+            - name: tunnel-config
+              mountPath: /etc/cloudflared
+              readOnly: true
+            - name: tunnel-credentials
+              mountPath: /etc/cloudflared/creds
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      volumes:
+        - name: tunnel-config
+          configMap:
+            name: cloudflare-tunnel-config
+        - name: tunnel-credentials
+          secret:
+            secretName: cloudflare-tunnel-credentials
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cloudflare-tunnel-config
+  namespace: getajob
+data:
+  config.yaml: |
+    tunnel: REPLACE_WITH_TUNNEL_ID
+    credentials-file: /etc/cloudflared/creds/credentials.json
+    ingress:
+      - hostname: getajob.yourdomain.com
+        service: http://getajob-frontend:3000
+      - hostname: api.getajob.yourdomain.com
+        service: http://getajob-api:8000
+      # Catch-all rule (required by cloudflared)
+      - service: http_status:404
+---
+# Create this secret with:
+# kubectl create secret generic cloudflare-tunnel-credentials \
+#   --from-file=credentials.json=$HOME/.cloudflared/<TUNNEL_ID>.json \
+#   -n getajob
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cloudflare-tunnel-credentials
+  namespace: getajob
+type: Opaque
+# data will be populated by kubectl create secret command above

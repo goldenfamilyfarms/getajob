@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: getajob-worker
+  namespace: getajob
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/part-of: getajob
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker
+        app.kubernetes.io/part-of: getajob
+    spec:
+      containers:
+        - name: worker
+          image: getajob-worker:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: getajob-config
+          env:
+            - name: PLAYWRIGHT_BROWSERS_PATH
+              value: /app/.playwright
+          volumeMounts:
+            - name: db-data
+              mountPath: /app/data
+            - name: reports
+              mountPath: /app/reports
+            - name: playwright-cache
+              mountPath: /app/.playwright
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+      volumes:
+        - name: db-data
+          persistentVolumeClaim:
+            claimName: getajob-db
+        - name: reports
+          persistentVolumeClaim:
+            claimName: getajob-reports
+        - name: playwright-cache
+          emptyDir: {}

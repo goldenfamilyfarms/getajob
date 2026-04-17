@@ -1,0 +1,28 @@
+# Azure AKS overlay
+# Usage: kubectl apply -k k8s/overlays/azure/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../  # Base manifests
+
+patches:
+  # Patch ingress for Azure Application Gateway
+  - target:
+      kind: Ingress
+      name: getajob-ingress
+    patch: |
+      - op: add
+        path: /metadata/annotations/kubernetes.io~1ingress.class
+        value: azure/application-gateway
+      - op: add
+        path: /metadata/annotations/appgw.ingress.kubernetes.io~1ssl-redirect
+        value: "true"
+      - op: remove
+        path: /metadata/annotations/pass
+
+configMapGenerator:
+  - name: getajob-config
+    behavior: merge
+    literals:
+      - GETAJOB_CORS_ORIGINS=["https://getajob.yourdomain.com"]

@@ -1,0 +1,29 @@
+# Persistent volume for SQLite database
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: getajob-db
+  namespace: getajob
+  labels:
+    app.kubernetes.io/part-of: getajob
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+# Persistent volume for reports and logs
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: getajob-reports
+  namespace: getajob
+  labels:
+    app.kubernetes.io/part-of: getajob
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi

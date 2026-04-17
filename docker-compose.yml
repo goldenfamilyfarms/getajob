@@ -1,0 +1,65 @@
+# GetAJob — Local Development Stack
+# Usage: docker compose up --build
+version: "3.9"
+
+services:
+  # ── FastAPI Backend ──────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    container_name: getajob-api
+    ports:
+      - "8000:8000"
+    environment:
+      - GETAJOB_DB_PATH=/app/data/automation_platform.db
+      - GETAJOB_DEBUG=false
+      - GETAJOB_CORS_ORIGINS=["http://localhost:3000","http://localhost:5173"]
+    volumes:
+      - db-data:/app/data
+      - ./logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/api/health').raise_for_status()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # ── Workflow Worker ──────────────────────────────────────────
+  worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+    container_name: getajob-worker
+    environment:
+      - GETAJOB_DB_PATH=/app/data/automation_platform.db
+      - PLAYWRIGHT_BROWSERS_PATH=/app/.playwright
+    volumes:
+      - db-data:/app/data
+      - ./logs:/app/logs
+      - ./reports:/app/reports
+      - playwright-cache:/app/.playwright
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── React Frontend ───────────────────────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    container_name: getajob-frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  db-data:
+    driver: local
+  playwright-cache:
+    driver: local
