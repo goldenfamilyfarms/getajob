@@ -15,12 +15,16 @@ Public API
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlparse
 
 from autofill_pw.config import ApplicantConfig, load_config, update_config_custom_answer
+from autofill_pw.ats_registry import identify_platform
 from autofill_pw.db_bridge import DBBridge
 from autofill_pw.filler import fill_field
 from autofill_pw.job_queue import (
@@ -44,10 +48,12 @@ from autofill_pw.report import (
     print_report,
 )
 from autofill_pw.scanner import scan_form
+from autofill_pw.scanner import FieldInventory
 from autofill_pw.site_classifier import (
     PageClassification,
     attempt_sign_in,
     classify_external_page,
+    detect_captcha,
     load_learned_actions,
     save_learned_actions,
 )
@@ -79,6 +85,272 @@ class BrowserAdapter(Protocol):
     def get_tabs(self) -> list[dict]: ...
     def select_tab(self, index: int) -> None: ...
     def close_tab(self) -> None: ...
+
+
+# ── Crawl data models ─────────────────────────────────────────────────────
+
+@dataclass
+class CrawlResult:
+    """Result of crawling a single external job URL."""
+
+    job_id: str
+    title: str
+    company: str
+    domain: str
+    external_url: str | None
+    ats_platform: str | None  # Name from ATS_Registry or None
+    classification: str  # PageClassification value
+    field_count: int
+    field_inventory: FieldInventory | None
+    status: str  # "crawled", "timeout", "captcha_blocked", "error"
+
+
+@dataclass
+class CrawlSummary:
+    """Aggregate summary of a crawl run."""
+
+    total_entries: int
+    crawled_count: int
+    timeout_count: int
+    captcha_blocked_count: int
+    error_count: int
+    new_ats_domains: list[str]
+    results: list[CrawlResult]
+
+
+# ── Crawl pipeline ─────────────────────────────────────────────────────────
+
+def run_crawl(
+    crawl_list_path: Path,
+    *,
+    browser: BrowserAdapter,
+    timeout: int = 30,
+) -> CrawlSummary:
+    """Crawl external job URLs and produce structured results.
+
+    Loads entries from a JSON crawl list file and processes each one:
+
+    1. If ``externalUrl`` is empty, call :func:`resolve_external_url` to
+       populate it from the LinkedIn job detail page.
+    2. Call :func:`identify_platform` to check if the domain is a known
+       ATS platform.
+    3. Call :func:`classify_external_page` to classify the landing page.
+    4. If the classification is ``direct_apply``, call :func:`scan_form`
+       to capture the form field inventory.
+    5. Record the entry as a :class:`CrawlResult`.
+
+    Timeout and CAPTCHA conditions are caught and recorded without
+    stopping the crawl.
+
+    Parameters
+    ----------
+    crawl_list_path : Path
+        Path to a JSON file containing crawl target entries.  Each entry
+        must have keys: ``jobId``, ``title``, ``company``, ``domain``,
+        ``externalUrl``, ``linkedinUrl``.
+    browser : BrowserAdapter
+        Browser adapter for Playwright MCP operations.
+    timeout : int
+        Maximum time in seconds to wait for external URL resolution
+        (default 30).
+
+    Returns
+    -------
+    CrawlSummary
+        Aggregated crawl results with counts and new ATS domain list.
+    """
+    # Load entries from the crawl list JSON file
+    raw = crawl_list_path.read_text(encoding="utf-8")
+    entries = json.loads(raw)
+
+    results: list[CrawlResult] = []
+    crawled_count = 0
+    timeout_count = 0
+    captcha_blocked_count = 0
+    error_count = 0
+    new_ats_domains: list[str] = []
+
+    for entry in entries:
+        job_id = entry.get("jobId", "")
+        title = entry.get("title", "")
+        company = entry.get("company", "")
+        domain = entry.get("domain", "unknown")
+        external_url = entry.get("externalUrl", "")
+        linkedin_url = entry.get("linkedinUrl", "")
+
+        logger.info(
+            "Crawling entry: %s — %s (domain=%s)", title, company, domain,
+        )
+
+        try:
+            # Step 1: Resolve external URL if empty
+            if not external_url:
+                logger.info(
+                    "External URL empty — resolving from LinkedIn: %s",
+                    linkedin_url,
+                )
+                resolved_url = resolve_external_url(
+                    linkedin_url,
+                    browser=browser,
+                    timeout=timeout * 1000,  # convert seconds to ms
+                )
+                if resolved_url:
+                    external_url = resolved_url
+                    # Update domain from the resolved URL
+                    parsed = urlparse(external_url)
+                    if parsed.hostname:
+                        domain = parsed.hostname
+                    logger.info("Resolved external URL: %s", external_url)
+                else:
+                    logger.warning(
+                        "Could not resolve external URL for %s", title,
+                    )
+                    results.append(CrawlResult(
+                        job_id=job_id,
+                        title=title,
+                        company=company,
+                        domain=domain,
+                        external_url=None,
+                        ats_platform=None,
+                        classification="unknown",
+                        field_count=0,
+                        field_inventory=None,
+                        status="timeout",
+                    ))
+                    timeout_count += 1
+                    continue
+
+            # Step 2: Identify ATS platform from the URL
+            platform = identify_platform(external_url)
+            ats_platform_name = platform.name if platform else None
+
+            if ats_platform_name:
+                logger.info("Identified ATS platform: %s", ats_platform_name)
+            else:
+                logger.info("No known ATS platform for domain: %s", domain)
+                if domain not in new_ats_domains and domain != "unknown":
+                    new_ats_domains.append(domain)
+
+            # Step 3: Classify the external page
+            classification_result = classify_external_page(
+                external_url,
+                browser=browser,
+            )
+            classification = classification_result.classification
+
+            # Check for CAPTCHA in classification signals
+            if "CAPTCHA detected" in classification_result.signals:
+                logger.warning(
+                    "CAPTCHA blocked for %s (%s)", title, external_url,
+                )
+                results.append(CrawlResult(
+                    job_id=job_id,
+                    title=title,
+                    company=company,
+                    domain=domain,
+                    external_url=external_url,
+                    ats_platform=ats_platform_name,
+                    classification=classification.value,
+                    field_count=0,
+                    field_inventory=None,
+                    status="captcha_blocked",
+                ))
+                captcha_blocked_count += 1
+                continue
+
+            logger.info(
+                "Classification: %s (confidence=%s)",
+                classification.value,
+                classification_result.confidence,
+            )
+
+            # Step 4: Scan form for direct_apply pages
+            field_inventory: FieldInventory | None = None
+            field_count = 0
+
+            if classification == PageClassification.DIRECT_APPLY:
+                snapshot = browser.snapshot()
+                field_inventory = scan_form(snapshot)
+                field_count = (
+                    len(field_inventory.standard_fields)
+                    + len(field_inventory.custom_questions)
+                    + len(field_inventory.eeoc_fields)
+                    + len(field_inventory.file_inputs)
+                )
+                logger.info("Scanned %d form fields", field_count)
+
+            # Record successful crawl result
+            results.append(CrawlResult(
+                job_id=job_id,
+                title=title,
+                company=company,
+                domain=domain,
+                external_url=external_url,
+                ats_platform=ats_platform_name,
+                classification=classification.value,
+                field_count=field_count,
+                field_inventory=field_inventory,
+                status="crawled",
+            ))
+            crawled_count += 1
+
+        except TimeoutError:
+            logger.warning("Timeout processing entry: %s", title)
+            results.append(CrawlResult(
+                job_id=job_id,
+                title=title,
+                company=company,
+                domain=domain,
+                external_url=external_url or None,
+                ats_platform=None,
+                classification="unknown",
+                field_count=0,
+                field_inventory=None,
+                status="timeout",
+            ))
+            timeout_count += 1
+
+        except Exception as exc:
+            logger.error(
+                "Error processing entry %s: %s", title, exc,
+            )
+            results.append(CrawlResult(
+                job_id=job_id,
+                title=title,
+                company=company,
+                domain=domain,
+                external_url=external_url or None,
+                ats_platform=None,
+                classification="unknown",
+                field_count=0,
+                field_inventory=None,
+                status="error",
+            ))
+            error_count += 1
+
+    # Build and return the CrawlSummary
+    summary = CrawlSummary(
+        total_entries=len(entries),
+        crawled_count=crawled_count,
+        timeout_count=timeout_count,
+        captcha_blocked_count=captcha_blocked_count,
+        error_count=error_count,
+        new_ats_domains=new_ats_domains,
+        results=results,
+    )
+
+    logger.info(
+        "Crawl complete: %d total, %d crawled, %d timeout, "
+        "%d captcha_blocked, %d error, %d new ATS domains",
+        summary.total_entries,
+        summary.crawled_count,
+        summary.timeout_count,
+        summary.captcha_blocked_count,
+        summary.error_count,
+        len(summary.new_ats_domains),
+    )
+
+    return summary
 
 
 # ── CLI argument parsing ───────────────────────────────────────────────────

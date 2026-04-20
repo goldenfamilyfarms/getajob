@@ -1744,3 +1744,182 @@ class TestAttemptSignIn:
         )
 
         assert result is None
+
+
+# ---------------------------------------------------------------------------
+# Import _classify_by_url for direct testing
+# ---------------------------------------------------------------------------
+
+from autofill_pw.site_classifier import _classify_by_url
+
+
+# ---------------------------------------------------------------------------
+# Task 8.1: detect_captcha keyword coverage tests
+# ---------------------------------------------------------------------------
+
+class TestDetectCaptchaKeywordCoverage:
+    """Verify detect_captcha searches for ALL required CAPTCHA keywords.
+
+    Requirements: 10.3
+    """
+
+    def test_im_not_a_robot_without_apostrophe(self):
+        """A node with 'im not a robot' (no apostrophe) → True."""
+        snap = _snapshot(
+            _node(role="paragraph", name="im not a robot", ref="p1"),
+        )
+        assert detect_captcha(snap) is True
+
+    def test_all_captcha_keywords_detected(self):
+        """Each individual CAPTCHA keyword is detected when present alone."""
+        keywords_and_names = [
+            ("captcha", "Please complete the captcha"),
+            ("turnstile", "Cloudflare Turnstile verification"),
+            ("challenge", "Security challenge required"),
+            ("verify you are human", "Please verify you are human"),
+            ("i'm not a robot", "I'm not a robot"),
+            ("im not a robot", "im not a robot check"),
+        ]
+        for _kw, name in keywords_and_names:
+            snap = _snapshot(
+                _node(role="group", name=name, ref="g1"),
+            )
+            assert detect_captcha(snap) is True, (
+                f"detect_captcha should return True for keyword in '{name}'"
+            )
+
+    def test_case_insensitive_captcha_detection(self):
+        """CAPTCHA keywords are matched case-insensitively."""
+        snap = _snapshot(
+            _node(role="heading", name="COMPLETE THE CAPTCHA", ref="h1"),
+        )
+        assert detect_captcha(snap) is True
+
+    def test_no_captcha_keywords_returns_false(self):
+        """A snapshot with no CAPTCHA keywords → False."""
+        snap = _snapshot(
+            _node(role="textbox", name="First Name", ref="e1"),
+            _node(role="button", name="Submit Application", ref="b1"),
+        )
+        assert detect_captcha(snap) is False
+
+
+# ---------------------------------------------------------------------------
+# Task 8.1: _classify_by_url Greenhouse handling tests
+# ---------------------------------------------------------------------------
+
+class TestClassifyByUrlGreenhouse:
+    """Verify _classify_by_url returns DIRECT_APPLY with high confidence for greenhouse.io URLs.
+
+    Requirements: 4.1
+    """
+
+    def test_greenhouse_io_returns_direct_apply(self):
+        """A greenhouse.io URL → DIRECT_APPLY with high confidence."""
+        result = _classify_by_url("https://job-boards.greenhouse.io/company/jobs/123")
+        assert result is not None
+        assert result.classification == PageClassification.DIRECT_APPLY
+        assert result.confidence == "high"
+
+    def test_greenhouse_io_includes_iframe_signal(self):
+        """Greenhouse classification includes the iframe selector signal."""
+        result = _classify_by_url("https://job-boards.greenhouse.io/company/jobs/456")
+        assert result is not None
+        assert any("grnhse_iframe" in s for s in result.signals)
+
+    def test_greenhouse_io_sets_external_url(self):
+        """Greenhouse classification sets external_url to the input URL."""
+        url = "https://boards.greenhouse.io/mycompany/jobs/789"
+        result = _classify_by_url(url)
+        assert result is not None
+        assert result.external_url == url
+
+    def test_greenhouse_io_case_insensitive(self):
+        """Greenhouse domain matching is case-insensitive."""
+        result = _classify_by_url("https://boards.GREENHOUSE.IO/company/jobs/123")
+        assert result is not None
+        assert result.classification == PageClassification.DIRECT_APPLY
+        assert result.confidence == "high"
+
+    def test_non_greenhouse_url_returns_none(self):
+        """A non-ATS URL → None (no URL-based classification)."""
+        result = _classify_by_url("https://careers.example.com/apply")
+        assert result is None
+
+    def test_workday_url_not_greenhouse(self):
+        """A Workday URL is not classified as Greenhouse."""
+        result = _classify_by_url("https://company.myworkdayjobs.com/en-US/careers")
+        assert result is not None
+        assert result.classification != PageClassification.DIRECT_APPLY
+
+
+# ---------------------------------------------------------------------------
+# Task 8.1: classify_external_page CAPTCHA signal tests
+# ---------------------------------------------------------------------------
+
+class TestClassifyExternalPageCaptchaSignal:
+    """Verify classify_external_page returns UNKNOWN with 'CAPTCHA detected' signal.
+
+    Requirements: 10.1, 10.2
+    """
+
+    def test_captcha_returns_unknown_with_signal(self):
+        """CAPTCHA on page → UNKNOWN classification with 'CAPTCHA detected' signal."""
+        snap = _snapshot(
+            _node(role="group", name="Verify you are human", ref="g1"),
+        )
+        browser = _SequentialFakeBrowser([snap])
+        result = classify_external_page(
+            "https://example.com/apply",
+            browser=browser,
+        )
+        assert result.classification == PageClassification.UNKNOWN
+        assert result.confidence == "low"
+        assert "CAPTCHA detected" in result.signals
+        assert result.external_url == "https://example.com/apply"
+
+    def test_turnstile_captcha_returns_unknown(self):
+        """Turnstile CAPTCHA → UNKNOWN with 'CAPTCHA detected' signal."""
+        snap = _snapshot(
+            _node(role="group", name="Cloudflare Turnstile", ref="g1"),
+        )
+        browser = _SequentialFakeBrowser([snap])
+        result = classify_external_page(
+            "https://example.com/apply",
+            browser=browser,
+        )
+        assert result.classification == PageClassification.UNKNOWN
+        assert "CAPTCHA detected" in result.signals
+
+    def test_im_not_a_robot_captcha_returns_unknown(self):
+        """'I'm not a robot' checkbox → UNKNOWN with 'CAPTCHA detected' signal."""
+        snap = _snapshot(
+            _node(role="checkbox", name="I'm not a robot", ref="c1"),
+        )
+        browser = _SequentialFakeBrowser([snap])
+        result = classify_external_page(
+            "https://example.com/apply",
+            browser=browser,
+        )
+        assert result.classification == PageClassification.UNKNOWN
+        assert "CAPTCHA detected" in result.signals
+
+    def test_greenhouse_url_with_captcha_on_snapshot(self):
+        """Greenhouse URL but CAPTCHA in snapshot → URL classification takes precedence
+        (URL-based classification happens before snapshot CAPTCHA check)."""
+        # For Greenhouse URLs, _classify_by_url returns immediately with DIRECT_APPLY.
+        # The snapshot is still taken to refine, but CAPTCHA check happens in the
+        # non-URL-based path. Greenhouse URL classification takes precedence.
+        snap = _snapshot(
+            _node(role="group", name="Complete the CAPTCHA", ref="g1"),
+        )
+        browser = _SequentialFakeBrowser([snap])
+        result = classify_external_page(
+            "https://boards.greenhouse.io/company/jobs/123",
+            browser=browser,
+        )
+        # URL-based classification returns DIRECT_APPLY for greenhouse.io
+        # The snapshot refinement doesn't override to UNKNOWN for CAPTCHA
+        # because the refinement only overrides for sign_in/account_creation
+        assert result.classification == PageClassification.DIRECT_APPLY
+        assert result.confidence == "high"

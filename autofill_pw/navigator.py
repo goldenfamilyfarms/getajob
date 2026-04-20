@@ -44,6 +44,64 @@ _APPLY_KEYWORDS: list[str] = [
     "apply",
 ]
 
+# ── Apply type detection ──────────────────────────────────────────────────
+
+# LinkedIn external apply buttons have an aria-label containing "on company"
+# (truncated from "on company website").
+_EXTERNAL_APPLY_INDICATOR = "on company"
+
+
+def detect_apply_type(snapshot: dict) -> str:
+    """Determine the type of apply button present on the page.
+
+    Walks the accessibility tree looking for apply-type buttons and
+    classifies them as:
+
+    - ``"easy_apply"`` — LinkedIn Easy Apply button detected.
+    - ``"external"`` — an apply button that links to an external site
+      (aria-label contains ``"on company"``).
+    - ``"none"`` — no apply button found.
+
+    Parameters
+    ----------
+    snapshot : dict
+        The accessibility tree returned by ``browser_snapshot``.
+
+    Returns
+    -------
+    str
+        One of ``"easy_apply"``, ``"external"``, or ``"none"``.
+    """
+    easy_apply_found = False
+    external_found = False
+
+    def _walk(node: dict) -> None:
+        nonlocal easy_apply_found, external_found
+        role = node.get("role", "").lower()
+        name = node.get("name", "")
+        ref = node.get("ref", "")
+
+        if role in ("button", "link") and name and ref:
+            name_lower = name.lower()
+            if "easy apply" in name_lower:
+                easy_apply_found = True
+            elif "apply" in name_lower:
+                # Check for external indicator in the name / aria-label.
+                if _EXTERNAL_APPLY_INDICATOR in name_lower:
+                    external_found = True
+
+        for child in node.get("children", []):
+            if isinstance(child, dict):
+                _walk(child)
+
+    _walk(snapshot)
+
+    if easy_apply_found:
+        return "easy_apply"
+    if external_found:
+        return "external"
+    return "none"
+
 
 # ── navigate_to_job ───────────────────────────────────────────────────────
 
@@ -103,6 +161,8 @@ def _find_apply_button(snapshot: dict) -> tuple[str | None, str | None]:
     ``(None, None)`` if no apply button is found.
 
     Priority: "Easy Apply" is preferred over plain "Apply".
+    External apply buttons (aria-label containing ``"on company"``) are
+    also detected and returned with lower priority than Easy Apply.
     """
     candidates: list[tuple[str, str, int]] = []  # (ref, name, priority)
 
@@ -117,6 +177,14 @@ def _find_apply_button(snapshot: dict) -> tuple[str | None, str | None]:
                 if keyword in name_lower:
                     candidates.append((ref, name, priority))
                     break  # only record the highest-priority match per node
+            else:
+                # Check for external apply button pattern (LinkedIn).
+                if (
+                    _EXTERNAL_APPLY_INDICATOR in name_lower
+                    and "apply" not in name_lower
+                ):
+                    # Give external buttons a lower priority than "apply".
+                    candidates.append((ref, name, len(_APPLY_KEYWORDS)))
 
         for child in node.get("children", []):
             if isinstance(child, dict):

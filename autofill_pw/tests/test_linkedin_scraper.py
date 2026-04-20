@@ -297,7 +297,7 @@ class TestScrollJobPanel:
                 ],
             ),
         )
-        # Third snapshot same count as second → stops
+        # Third and fourth snapshots same count as second → 2 consecutive stable → stops
         snap3 = _snapshot(
             _node(
                 role="list",
@@ -309,8 +309,19 @@ class TestScrollJobPanel:
                 ],
             ),
         )
+        snap4 = _snapshot(
+            _node(
+                role="list",
+                name="",
+                ref="list1",
+                children=[
+                    _job_card_node("1", "c1"),
+                    _job_card_node("2", "c2"),
+                ],
+            ),
+        )
 
-        browser = FakeBrowser([snap1, snap2, snap3])
+        browser = FakeBrowser([snap1, snap2, snap3, snap4])
         result = scroll_job_panel(browser=browser)
 
         # Should return the snapshot where count stabilised
@@ -318,7 +329,7 @@ class TestScrollJobPanel:
         assert result["role"] == "document"
 
     def test_stops_when_no_new_cards(self):
-        """Stops scrolling when card count doesn't increase."""
+        """Stops scrolling when card count doesn't increase for 2 consecutive iterations."""
         snap = _snapshot(
             _node(
                 role="list",
@@ -327,8 +338,8 @@ class TestScrollJobPanel:
                 children=[_job_card_node("1", "c1")],
             ),
         )
-        # Same snapshot every time → stops after first scroll
-        browser = FakeBrowser([snap, snap])
+        # Same snapshot every time → 2 consecutive stable → stops
+        browser = FakeBrowser([snap, snap, snap])
         scroll_job_panel(browser=browser)
 
         # Should have sent at least one Page Down
@@ -367,23 +378,24 @@ class TestScrollJobPanel:
                 ],
             ),
         )
-        # Fourth snapshot same as third → stops
+        # Fourth and fifth snapshots same as third → 2 consecutive stable → stops
         snap4 = snap3
+        snap5 = snap3
 
-        browser = FakeBrowser([snap1, snap2, snap3, snap4])
+        browser = FakeBrowser([snap1, snap2, snap3, snap4, snap5])
         result = scroll_job_panel(browser=browser)
 
-        # Should have scrolled at least 3 times (snap1 initial, then 3 scroll iterations)
+        # Should have scrolled at least 3 times (snap1 initial, then scroll iterations)
         assert len(browser.wait_calls) >= 2
         assert result is not None
 
     def test_empty_page_returns_immediately(self):
-        """A page with no job cards returns the snapshot without scrolling."""
+        """A page with no job cards returns the snapshot after 2 stable iterations."""
         snap = _snapshot(
             _node(role="heading", name="No results found"),
         )
-        # Second snapshot also empty → stops
-        browser = FakeBrowser([snap, snap])
+        # Three snapshots: initial + 2 consecutive stable (0 cards each)
+        browser = FakeBrowser([snap, snap, snap])
         result = scroll_job_panel(browser=browser)
 
         assert result is not None
@@ -431,9 +443,9 @@ class TestScrapeLinkedinSearch:
                 ],
             ),
         )
-        # Snapshots: initial (for login wall check), scroll_job_panel initial,
-        # scroll stabilise, then no Next button
-        browser = FakeBrowser([page_snap, page_snap, page_snap])
+        # Snapshots: login wall check, scroll initial,
+        # scroll stable iteration 1, scroll stable iteration 2, then no Next button
+        browser = FakeBrowser([page_snap, page_snap, page_snap, page_snap])
         result = scrape_linkedin_search(
             "https://www.linkedin.com/jobs/search/?keywords=python",
             browser=browser,
@@ -480,14 +492,16 @@ class TestScrapeLinkedinSearch:
                 ],
             ),
         )
-        # Sequence: initial snap (login check), scroll p1 initial, scroll p1 stable,
-        # after click Next + wait, scroll p2 initial, scroll p2 stable
+        # Sequence: login check, scroll p1 initial, scroll p1 stable x2,
+        # after click Next + wait, scroll p2 initial, scroll p2 stable x2
         browser = FakeBrowser([
-            page1_snap,  # initial snapshot (login wall check)
+            page1_snap,  # login wall check
             page1_snap,  # scroll_job_panel initial snapshot
-            page1_snap,  # scroll_job_panel stable (same count)
+            page1_snap,  # scroll_job_panel stable (count 1)
+            page1_snap,  # scroll_job_panel stable (count 2) → stops
             page2_snap,  # scroll_job_panel after pagination (initial)
-            page2_snap,  # scroll_job_panel stable
+            page2_snap,  # scroll_job_panel stable (count 1)
+            page2_snap,  # scroll_job_panel stable (count 2) → stops
         ])
         result = scrape_linkedin_search(
             "https://www.linkedin.com/jobs/search/?keywords=python",
@@ -509,7 +523,8 @@ class TestScrapeLinkedinSearch:
             _node(role="button", name="Next", ref="next-btn"),
         )
         # With max_pages=1, should only scrape one page
-        browser = FakeBrowser([page_snap, page_snap, page_snap])
+        # login check, scroll initial, scroll stable x2
+        browser = FakeBrowser([page_snap, page_snap, page_snap, page_snap])
         result = scrape_linkedin_search(
             "https://www.linkedin.com/jobs/search/?keywords=python",
             browser=browser,
@@ -529,7 +544,8 @@ class TestScrapeLinkedinSearch:
             ),
             # No Next button
         )
-        browser = FakeBrowser([page_snap, page_snap, page_snap])
+        # login check, scroll initial, scroll stable x2
+        browser = FakeBrowser([page_snap, page_snap, page_snap, page_snap])
         result = scrape_linkedin_search(
             "https://www.linkedin.com/jobs/search/?keywords=python",
             browser=browser,
@@ -560,9 +576,11 @@ class TestScrapeLinkedinSearch:
         browser = FakeBrowser([
             page1_snap,  # login check
             page1_snap,  # scroll initial
-            page1_snap,  # scroll stable
+            page1_snap,  # scroll stable (count 1)
+            page1_snap,  # scroll stable (count 2) → stops
             page2_snap,  # scroll p2 initial
-            page2_snap,  # scroll p2 stable
+            page2_snap,  # scroll p2 stable (count 1)
+            page2_snap,  # scroll p2 stable (count 2) → stops
         ])
         result = scrape_linkedin_search(
             "https://www.linkedin.com/jobs/search/?keywords=python",
@@ -577,7 +595,8 @@ class TestScrapeLinkedinSearch:
         empty_snap = _snapshot(
             _node(role="heading", name="No results found"),
         )
-        browser = FakeBrowser([empty_snap, empty_snap, empty_snap])
+        # login check, scroll initial, scroll stable x2
+        browser = FakeBrowser([empty_snap, empty_snap, empty_snap, empty_snap])
         result = scrape_linkedin_search(
             "https://www.linkedin.com/jobs/search/?keywords=nonexistent",
             browser=browser,
@@ -594,7 +613,8 @@ class TestScrapeLinkedinSearch:
                 children=[_job_card_node("111", "c1")],
             ),
         )
-        browser = FakeBrowser([page_snap, page_snap, page_snap])
+        # login check, scroll initial, scroll stable x2
+        browser = FakeBrowser([page_snap, page_snap, page_snap, page_snap])
         # Track navigate calls
         navigate_calls: list[str] = []
         original_navigate = browser.navigate
@@ -839,8 +859,32 @@ class TestResolveExternalUrl:
 
         assert result == "https://jobs.lever.co/example/55555"
 
+    def test_on_company_truncated_label(self):
+        """Finds Apply button with truncated 'on company' aria-label from LinkedIn."""
+        snap = _snapshot(
+            _node(role="heading", name="Sales Director", ref="h1"),
+            _node(
+                role="button",
+                name="Apply on company",
+                ref="apply-ext",
+            ),
+        )
+        tabs = [
+            {"url": "https://www.linkedin.com/jobs/view/77777/"},
+            {"url": "https://acme.wd5.myworkdayjobs.com/apply/77777"},
+        ]
+        browser = FakeBrowserWithTabs(snapshots=[snap], tabs_after_click=tabs)
+
+        result = resolve_external_url(
+            "https://www.linkedin.com/jobs/view/77777/",
+            browser=browser,
+        )
+
+        assert result == "https://acme.wd5.myworkdayjobs.com/apply/77777"
+        assert "apply-ext" in browser.click_calls
+
     def test_waits_with_correct_timeout(self):
-        """Timeout parameter is converted to seconds for wait_for."""
+        """Timeout parameter controls polling — polls at 0.5s intervals."""
         snap = _job_detail_snapshot_with_apply()
         tabs = [
             {"url": "https://www.linkedin.com/jobs/view/12345/"},
@@ -854,5 +898,216 @@ class TestResolveExternalUrl:
             timeout=10000,
         )
 
-        # timeout=10000ms → wait_for(time=10.0)
-        assert 10.0 in browser.wait_calls
+        # timeout=10000ms → max_polls = 20, polls at 0.5s intervals
+        # Should have at least one 0.5s wait call (tab found on first poll)
+        assert any(w == 0.5 for w in browser.wait_calls)
+
+
+# ---------------------------------------------------------------------------
+# resolve_external_url — polling loop verification (Task 12.1)
+# Requirements: 8.1, 8.2, 8.3, 8.4, 8.5
+# ---------------------------------------------------------------------------
+
+
+class FakeBrowserDelayedTabs:
+    """Fake browser that simulates a new tab appearing after N polls.
+
+    ``get_tabs`` returns a single-tab list for the first *delay_polls*
+    calls, then returns a two-tab list (simulating the external tab
+    opening after a delay).
+    """
+
+    def __init__(
+        self,
+        snapshots: list[dict],
+        external_url: str = "https://example.com/apply",
+        delay_polls: int = 0,
+        raise_during_poll: Exception | None = None,
+    ) -> None:
+        self._snapshots = list(snapshots)
+        self._snap_index = 0
+        self._external_url = external_url
+        self._delay_polls = delay_polls
+        self._raise_during_poll = raise_during_poll
+        self._get_tabs_calls = 0
+        self.navigate_calls: list[str] = []
+        self.click_calls: list[str] = []
+        self.wait_calls: list[float] = []
+        self.select_tab_calls: list[int] = []
+        self.close_tab_calls: int = 0
+
+    def navigate(self, url: str) -> None:
+        self.navigate_calls.append(url)
+
+    def click(self, ref: str) -> None:
+        self.click_calls.append(ref)
+
+    def type(self, ref: str, text: str) -> None:
+        pass
+
+    def snapshot(self) -> dict:
+        if self._snap_index < len(self._snapshots):
+            snap = self._snapshots[self._snap_index]
+            self._snap_index += 1
+            return snap
+        return self._snapshots[-1]
+
+    def wait_for(self, *, time: float) -> None:
+        self.wait_calls.append(time)
+
+    def get_tabs(self) -> list[dict]:
+        self._get_tabs_calls += 1
+        if self._raise_during_poll is not None:
+            raise self._raise_during_poll
+        if self._get_tabs_calls <= self._delay_polls:
+            return [{"url": "https://www.linkedin.com/jobs/view/12345/"}]
+        return [
+            {"url": "https://www.linkedin.com/jobs/view/12345/"},
+            {"url": self._external_url},
+        ]
+
+    def select_tab(self, index: int) -> None:
+        self.select_tab_calls.append(index)
+
+    def close_tab(self) -> None:
+        self.close_tab_calls += 1
+
+
+class TestResolveExternalUrlPolling:
+    """Tests verifying the resolve_external_url polling loop behaviour.
+
+    Validates: Requirements 8.1, 8.2, 8.3, 8.4, 8.5
+    """
+
+    def test_all_poll_waits_are_half_second(self):
+        """Req 8.1: Every poll iteration waits exactly 0.5 seconds."""
+        snap = _job_detail_snapshot_with_apply()
+        # Tab appears after 3 polls
+        browser = FakeBrowserDelayedTabs(
+            snapshots=[snap],
+            external_url="https://example.com/apply",
+            delay_polls=3,
+        )
+
+        result = resolve_external_url(
+            "https://www.linkedin.com/jobs/view/12345/",
+            browser=browser,
+            timeout=10000,
+        )
+
+        assert result == "https://example.com/apply"
+        # All wait_for calls in the polling loop should be 0.5s
+        poll_waits = browser.wait_calls
+        assert len(poll_waits) >= 4  # 3 failed polls + 1 successful poll
+        assert all(w == 0.5 for w in poll_waits)
+
+    def test_max_polls_matches_timeout(self):
+        """Req 8.1: Number of polls = timeout_seconds / 0.5."""
+        snap = _job_detail_snapshot_with_apply()
+        # No tab ever appears — browser always returns 1 tab
+        browser = FakeBrowserDelayedTabs(
+            snapshots=[snap],
+            delay_polls=999,  # never opens
+        )
+
+        result = resolve_external_url(
+            "https://www.linkedin.com/jobs/view/12345/",
+            browser=browser,
+            timeout=5000,  # 5 seconds → 10 polls
+        )
+
+        assert result is None
+        # Should have polled exactly 10 times (5000ms / 1000 / 0.5)
+        assert len(browser.wait_calls) == 10
+
+    def test_new_tab_detection_url_capture_close_return(self):
+        """Req 8.2: Detects new tab, captures URL, closes tab, returns to tab 0."""
+        snap = _job_detail_snapshot_with_apply()
+        browser = FakeBrowserDelayedTabs(
+            snapshots=[snap],
+            external_url="https://careers.acme.com/job/42",
+            delay_polls=1,  # tab appears on second poll
+        )
+
+        result = resolve_external_url(
+            "https://www.linkedin.com/jobs/view/12345/",
+            browser=browser,
+            timeout=10000,
+        )
+
+        # URL captured correctly
+        assert result == "https://careers.acme.com/job/42"
+        # Selected the new tab (index 1), then returned to original (index 0)
+        assert browser.select_tab_calls == [1, 0]
+        # Closed the external tab
+        assert browser.close_tab_calls == 1
+
+    def test_timeout_returns_none_with_warning(self, caplog):
+        """Req 8.3: Timeout returns None and logs a warning."""
+        snap = _job_detail_snapshot_with_apply()
+        browser = FakeBrowserDelayedTabs(
+            snapshots=[snap],
+            delay_polls=999,  # never opens
+        )
+
+        with caplog.at_level(logging.WARNING, logger="autofill_pw.linkedin_scraper"):
+            result = resolve_external_url(
+                "https://www.linkedin.com/jobs/view/12345/",
+                browser=browser,
+                timeout=2000,  # 2 seconds → 4 polls, all fail
+            )
+
+        assert result is None
+        assert "no new tab detected" in caplog.text.lower()
+
+    def test_returns_nonempty_string_on_success(self):
+        """Req 8.4: Successful resolution returns a non-empty string."""
+        snap = _job_detail_snapshot_with_apply()
+        browser = FakeBrowserDelayedTabs(
+            snapshots=[snap],
+            external_url="https://workday.example.com/apply/123",
+        )
+
+        result = resolve_external_url(
+            "https://www.linkedin.com/jobs/view/12345/",
+            browser=browser,
+        )
+
+        assert isinstance(result, str)
+        assert len(result) > 0
+
+    def test_exception_during_polling_returns_none(self, caplog):
+        """Req 8.5: Exception in polling loop is caught, returns None."""
+        snap = _job_detail_snapshot_with_apply()
+        browser = FakeBrowserDelayedTabs(
+            snapshots=[snap],
+            raise_during_poll=RuntimeError("Network error"),
+        )
+
+        with caplog.at_level(logging.ERROR, logger="autofill_pw.linkedin_scraper"):
+            result = resolve_external_url(
+                "https://www.linkedin.com/jobs/view/12345/",
+                browser=browser,
+            )
+
+        assert result is None
+        assert "error resolving external url" in caplog.text.lower()
+
+    def test_delayed_tab_opening_still_captured(self):
+        """Tab opens after several polls — still captured correctly."""
+        snap = _job_detail_snapshot_with_apply()
+        browser = FakeBrowserDelayedTabs(
+            snapshots=[snap],
+            external_url="https://slow-ats.example.com/apply",
+            delay_polls=5,  # tab appears on 6th poll
+        )
+
+        result = resolve_external_url(
+            "https://www.linkedin.com/jobs/view/12345/",
+            browser=browser,
+            timeout=30000,
+        )
+
+        assert result == "https://slow-ats.example.com/apply"
+        # Should have waited 6 times (5 failed + 1 successful)
+        assert len(browser.wait_calls) == 6
