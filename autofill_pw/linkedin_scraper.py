@@ -18,6 +18,13 @@ import re
 import sys
 from typing import Protocol
 
+from autofill_pw.human_timing import (
+    between_actions_delay,
+    between_jobs_delay,
+    between_pages_delay,
+    page_read_delay,
+    scroll_delay,
+)
 from autofill_pw.job_queue import ScrapedJobCard
 
 logger = logging.getLogger(__name__)
@@ -386,10 +393,14 @@ def scroll_job_panel(*, browser: ScraperBrowserOps) -> dict:
     Strategy:
     1. Take a snapshot and count the current job card nodes.
     2. Send a ``Page_Down`` key press to scroll the listing panel.
-    3. Wait briefly for new content to load.
+    3. Wait briefly (with randomized delay) for new content to load.
     4. Take another snapshot and count again.
-    5. Repeat until the count stabilises (no new cards loaded) or the
-       maximum iteration limit is reached.
+    5. Repeat until the count stabilises for **two consecutive** iterations
+       (no new cards loaded twice in a row) or the maximum iteration limit
+       is reached.
+
+    The two-consecutive-stable requirement avoids premature termination
+    when lazy-loaded cards arrive in bursts.
 
     Parameters
     ----------
@@ -403,23 +414,42 @@ def scroll_job_panel(*, browser: ScraperBrowserOps) -> dict:
     """
     snapshot = browser.snapshot()
     previous_count = len(_find_job_card_nodes(snapshot))
+    stable_iterations = 0
 
-    for _ in range(_MAX_SCROLL_ITERATIONS):
+    for iteration in range(_MAX_SCROLL_ITERATIONS):
         # Use keyboard scrolling — Page Down moves the focused panel
         browser.click("")  # Ensure focus is on the page (empty ref = page body)
         browser.type("", "PageDown")  # Send Page Down key
-        browser.wait_for(time=1.0)  # Allow lazy-loaded cards to appear
+        browser.wait_for(time=scroll_delay())  # Human-like scroll pause
 
         snapshot = browser.snapshot()
         current_count = len(_find_job_card_nodes(snapshot))
 
         if current_count <= previous_count:
-            # No new cards loaded — scrolling is complete
-            logger.info(
-                "Scroll complete: %d job cards loaded after scrolling",
+            stable_iterations += 1
+            logger.debug(
+                "Scroll iteration %d: count stable at %d (%d/%d consecutive)",
+                iteration + 1,
+                current_count,
+                stable_iterations,
+                2,
+            )
+            if stable_iterations >= 2:
+                # Two consecutive stable counts — scrolling is complete
+                logger.info(
+                    "Scroll complete: %d job cards loaded after %d iterations",
+                    current_count,
+                    iteration + 1,
+                )
+                break
+        else:
+            stable_iterations = 0
+            logger.debug(
+                "Scroll iteration %d: count grew %d → %d",
+                iteration + 1,
+                previous_count,
                 current_count,
             )
-            break
 
         previous_count = current_count
     else:
@@ -452,6 +482,9 @@ def scrape_linkedin_search(
     5. Paginate through up to *max_pages* pages, repeating steps 3–4.
     6. Deduplicate collected cards by ``job_id`` (first occurrence wins).
 
+    Includes human-like pacing between pages and rate-limit awareness
+    (extra pause every 10 navigations).
+
     Parameters
     ----------
     search_url : str
@@ -466,11 +499,26 @@ def scrape_linkedin_search(
     list[ScrapedJobCard]
         Deduplicated job cards collected across all pages.
     """
+    nav_counter = 0
+
+    def _track_navigation() -> None:
+        """Increment navigation counter and add extra pause every 10 navigations."""
+        nonlocal nav_counter
+        nav_counter += 1
+        if nav_counter % 10 == 0:
+            logger.info(
+                "Rate-limit pacing: %d navigations, adding extra delay",
+                nav_counter,
+            )
+            browser.wait_for(time=between_jobs_delay())
+
     # Step 1: Navigate to the search URL
     logger.info("Navigating to search URL: %s", search_url)
     browser.navigate(search_url)
+    _track_navigation()
 
     # Step 2: Take snapshot and detect login wall
+    browser.wait_for(time=page_read_delay())
     snapshot = browser.snapshot()
     if detect_login_wall(snapshot):
         sys.exit(
@@ -494,8 +542,10 @@ def scrape_linkedin_search(
             break
 
         logger.info("Navigating to page %d of %d", page_num, max_pages)
+        browser.wait_for(time=between_pages_delay())
         browser.click(next_ref)
-        browser.wait_for(time=2.0)
+        _track_navigation()
+        browser.wait_for(time=page_read_delay())
 
         snapshot = scroll_job_panel(browser=browser)
         page_cards = scrape_search_page(snapshot)
@@ -532,6 +582,8 @@ _APPLY_BUTTON_PATTERNS = [
     "apply to",
     "apply on company website",
     "apply on",
+    "on company websit",  # LinkedIn truncates aria-label
+    "on company",         # Broader match for external apply
 ]
 
 
@@ -627,11 +679,16 @@ def resolve_external_url(
         logger.info("Clicking external Apply button (ref=%s)", apply_ref)
         browser.click(apply_ref)
 
-        # Step 4: Wait for the new tab to open
-        browser.wait_for(time=timeout / 1000.0)
+        # Step 4: Poll for new tab instead of fixed wait
+        max_polls = int((timeout / 1000.0) / 0.5)
+        tabs: list[dict] = []
+        for _ in range(max_polls):
+            browser.wait_for(time=0.5)
+            tabs = browser.get_tabs()
+            if len(tabs) >= 2:
+                break
 
-        # Step 5: Detect the new tab
-        tabs = browser.get_tabs()
+        # Step 5: Check if a new tab was detected
         if len(tabs) < 2:
             logger.warning(
                 "No new tab detected after clicking Apply on %s", linkedin_url

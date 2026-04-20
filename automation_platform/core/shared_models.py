@@ -62,12 +62,17 @@ class ApplicantConfig:
     resume_path: str  # Resolved to absolute path by load_config
 
     # --- Optional identity / contact fields ---
+    full_name: str | None = None
+    preferred_first_name: str | None = None
     location: str | None = None
     address_line1: str | None = None
+    address_line2: str | None = None
     city: str | None = None
     state: str | None = None
     postal_code: str | None = None
     country: str | None = None
+    country_phone_code: str | None = None
+    country_timezone: str | None = None
     linkedin: str | None = None
     github: str | None = None
     current_company: str | None = None

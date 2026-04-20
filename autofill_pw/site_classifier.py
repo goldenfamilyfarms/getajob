@@ -75,6 +75,10 @@ _INTERACTIVE_ROLES: set[str] = {
     "fileinput",
 }
 
+# Domain patterns for known ATS platforms.
+WORKDAY_DOMAIN_PATTERN = r"\.myworkdayjobs\.com"
+GREENHOUSE_IFRAME_ID = "grnhse_iframe"
+
 # Direct-apply form field label keywords that are *unambiguously*
 # application-specific (case-insensitive).  "email" is intentionally
 # excluded because it appears on both application and sign-in pages.
@@ -84,6 +88,10 @@ _DIRECT_APPLY_KEYWORDS: list[str] = [
     "phone",
     "resume",
     "upload",
+    "preferred name",
+    "location (city)",
+    "compensation",
+    "how did you hear",
 ]
 
 # "email" is an ambiguous signal — it appears on application forms,
@@ -102,9 +110,12 @@ _SIGN_IN_KEYWORDS: list[str] = [
 # Account creation page label/text keywords (case-insensitive).
 _ACCOUNT_CREATION_KEYWORDS: list[str] = [
     "create account",
+    "create an account",
     "register",
     "sign up",
     "verify password",
+    "verify new password",
+    "password requirements",
 ]
 
 
@@ -662,12 +673,14 @@ def classify_external_page(
     1. Navigate to *external_url*.
     2. If *learned_actions_path* is provided, load and replay matching
        learned actions.
-    3. Take a snapshot and enter a loop (up to *max_redirects* iterations):
+    3. Apply URL-based heuristics for known ATS platforms (Workday,
+       Greenhouse, ApplicantPro).
+    4. Take a snapshot and enter a loop (up to *max_redirects* iterations):
        a. Check for CAPTCHA — if found, return ``UNKNOWN``.
        b. Check for cookie banner — if found, dismiss it and re-snapshot.
        c. Check for intermediate page — if found, click through and
           re-snapshot.
-    4. Classify the final page and set ``external_url`` on the result.
+    5. Classify the final page and set ``external_url`` on the result.
 
     Parameters
     ----------
@@ -702,12 +715,40 @@ def classify_external_page(
             if replayed:
                 logger.info("Replayed learned actions for %s", external_url)
 
-    # Step 3: Take initial snapshot.
+    # Step 3: URL-based ATS platform detection.
+    url_classification = _classify_by_url(external_url)
+    if url_classification is not None:
+        logger.info(
+            "URL-based classification for %s: %s",
+            external_url,
+            url_classification.classification.value,
+        )
+        # Still take a snapshot to refine — Workday create-account pages
+        # should override the URL-based guess.
+        snapshot = browser.snapshot()
+        refined = classify_page(snapshot)
+        # If the snapshot-based classification is more specific (e.g.
+        # account creation on a Workday page), prefer it.
+        if (
+            url_classification.classification == PageClassification.DIRECT_APPLY
+            and refined.classification in (
+                PageClassification.SIGN_IN_REQUIRED,
+                PageClassification.ACCOUNT_CREATION_REQUIRED,
+            )
+        ):
+            refined.external_url = external_url
+            refined.signals = url_classification.signals + refined.signals
+            return refined
+        # Otherwise use the URL-based classification with snapshot signals.
+        url_classification.signals.extend(refined.signals)
+        return url_classification
+
+    # Step 4: Take initial snapshot.
     snapshot = browser.snapshot()
 
-    # Step 4: Loop — handle CAPTCHA, cookie banners, and intermediate pages.
+    # Step 5: Loop — handle CAPTCHA, cookie banners, and intermediate pages.
     for _redirect_idx in range(max_redirects):
-        # 4a: Check for CAPTCHA.
+        # 5a: Check for CAPTCHA.
         if detect_captcha(snapshot):
             logger.warning("CAPTCHA detected on %s", external_url)
             result = ClassificationResult(
@@ -718,7 +759,7 @@ def classify_external_page(
             )
             return result
 
-        # 4b: Check for cookie banner.
+        # 5b: Check for cookie banner.
         cookie_ref = detect_cookie_banner(snapshot)
         if cookie_ref is not None:
             logger.info("Dismissing cookie banner (ref=%s)", cookie_ref)
@@ -728,7 +769,7 @@ def classify_external_page(
             # and intermediate pages in the next iteration.
             continue
 
-        # 4c: Check for intermediate page.
+        # 5c: Check for intermediate page.
         intermediate_ref = detect_intermediate_page(snapshot)
         if intermediate_ref is not None:
             logger.info(
@@ -741,10 +782,54 @@ def classify_external_page(
         # No CAPTCHA, no cookie banner, no intermediate page — break.
         break
 
-    # Step 5: Classify the final page.
+    # Step 6: Classify the final page.
     result = classify_page(snapshot)
     result.external_url = external_url
     return result
+
+
+def _classify_by_url(url: str) -> ClassificationResult | None:
+    """Classify a page based on its URL pattern for known ATS platforms.
+
+    Returns a ``ClassificationResult`` if the URL matches a known ATS
+    domain, or ``None`` if no match is found.
+    """
+    # Workday: *.myworkdayjobs.com — requires account, multi-step.
+    if re.search(WORKDAY_DOMAIN_PATTERN, url, re.IGNORECASE):
+        # Check if this is a create-account URL.
+        if "createAccount" in url or "create-account" in url:
+            return ClassificationResult(
+                classification=PageClassification.ACCOUNT_CREATION_REQUIRED,
+                external_url=url,
+                confidence="high",
+                signals=["URL: Workday domain", "URL: create account path"],
+            )
+        return ClassificationResult(
+            classification=PageClassification.SIGN_IN_REQUIRED,
+            external_url=url,
+            confidence="high",
+            signals=["URL: Workday domain (account required)"],
+        )
+
+    # Greenhouse: job-boards.greenhouse.io — direct apply via iframe.
+    if re.search(r"greenhouse\.io", url, re.IGNORECASE):
+        return ClassificationResult(
+            classification=PageClassification.DIRECT_APPLY,
+            external_url=url,
+            confidence="high",
+            signals=[f"URL: Greenhouse domain (iframe: #{GREENHOUSE_IFRAME_ID})"],
+        )
+
+    # ApplicantPro: *.applicantpro.com — direct apply, standard forms.
+    if re.search(r"\.applicantpro\.com", url, re.IGNORECASE):
+        return ClassificationResult(
+            classification=PageClassification.DIRECT_APPLY,
+            external_url=url,
+            confidence="high",
+            signals=["URL: ApplicantPro domain (standard form)"],
+        )
+
+    return None
 
 
 # ── Sign-in field keywords ────────────────────────────────────────────────

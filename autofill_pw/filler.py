@@ -277,6 +277,152 @@ def _find_option_ref(snapshot: dict, option_name: str) -> str | None:
     return _walk(snapshot)
 
 
+# ── Workday dropdown filler ────────────────────────────────────────────────
+
+def _find_workday_overlay_ref(snapshot: dict, option_name: str) -> str | None:
+    """Find a Workday ``[data-automation-id="click_filter"]`` overlay ref.
+
+    Workday dropdowns use overlay ``div`` elements with
+    ``data-automation-id="click_filter"`` on top of the actual option
+    elements.  This helper walks the snapshot looking for an option
+    matching *option_name* and returns the ref of the overlay element
+    if present, otherwise the option ref itself.
+    """
+
+    def _walk(node: dict) -> str | None:
+        role = node.get("role", "")
+        name = node.get("name", "")
+        ref = node.get("ref", "")
+        attrs = node.get("attributes", {})
+
+        # Check for Workday overlay on option-like elements.
+        if role in ("option", "menuitem", "listitem"):
+            if name == option_name and ref:
+                # Look for a click_filter overlay child.
+                for child in node.get("children", []):
+                    if isinstance(child, dict):
+                        child_attrs = child.get("attributes", {})
+                        if child_attrs.get("data-automation-id") == "click_filter":
+                            child_ref = child.get("ref", "")
+                            if child_ref:
+                                return child_ref
+                return ref
+
+        for child in node.get("children", []):
+            if isinstance(child, dict):
+                found = _walk(child)
+                if found:
+                    return found
+        return None
+
+    return _walk(snapshot)
+
+
+def fill_workday_dropdown(
+    ref: str,
+    value: str,
+    *,
+    browser: BrowserOps,
+    field_name: str = "",
+) -> FillResult:
+    """Handle Workday-specific button+overlay dropdown pattern.
+
+    Workday dropdowns use ``button[aria-haspopup="listbox"]`` instead of
+    native ``<select>`` elements.  The options may have
+    ``[data-automation-id="click_filter"]`` overlay divs that intercept
+    clicks.
+
+    Strategy:
+    1. Click the button dropdown to open the listbox.
+    2. Take a snapshot of the opened listbox.
+    3. Look for ``[role="option"]`` elements matching *value*.
+    4. If options have ``click_filter`` overlays, click those instead.
+
+    Parameters
+    ----------
+    ref : str
+        Playwright ref for the Workday button dropdown.
+    value : str
+        The desired option value.
+    browser : BrowserOps
+        Browser operations adapter.
+    field_name : str
+        Human-readable field name for the result record.
+
+    Returns
+    -------
+    FillResult
+        Status ``"success"`` on success, ``"manual_attention"`` if no
+        matching option is found, ``"failed"`` on error.
+    """
+    try:
+        # Step 1: Click the button to open the dropdown.
+        browser.click(ref)
+        opened_snapshot = browser.snapshot()
+
+        # Step 2: Find matching options.
+        available_options = _extract_options_from_snapshot(opened_snapshot)
+        match = find_best_option(value, available_options)
+
+        if match is None:
+            logger.warning(
+                "No matching Workday option for %r in dropdown %r (ref=%s). "
+                "Available: %s",
+                value,
+                field_name,
+                ref,
+                available_options,
+            )
+            return FillResult(
+                field_name=field_name,
+                status="manual_attention",
+                value_intended=value,
+                ref_used=ref,
+                error=f"No matching option found. Available: {available_options}",
+            )
+
+        # Step 3: Try to find a click_filter overlay ref first.
+        overlay_ref = _find_workday_overlay_ref(opened_snapshot, match)
+        if overlay_ref:
+            browser.click(overlay_ref)
+        else:
+            # Fall back to clicking the option directly.
+            option_ref = _find_option_ref(opened_snapshot, match)
+            if option_ref:
+                browser.click(option_ref)
+            else:
+                browser.type(ref, match)
+
+        logger.info(
+            "Selected Workday option %r (matched %r) for %r (ref=%s)",
+            match,
+            value,
+            field_name,
+            ref,
+        )
+        return FillResult(
+            field_name=field_name,
+            status="success",
+            value_intended=value,
+            value_actual=match,
+            ref_used=ref,
+        )
+    except Exception as exc:
+        logger.error(
+            "Failed to fill Workday dropdown %r (ref=%s): %s",
+            field_name,
+            ref,
+            exc,
+        )
+        return FillResult(
+            field_name=field_name,
+            status="failed",
+            value_intended=value,
+            ref_used=ref,
+            error=str(exc),
+        )
+
+
 # ── File upload filler ─────────────────────────────────────────────────────
 
 def fill_file_upload(

@@ -1187,8 +1187,8 @@ class TestRunDiscovery:
         # Snapshot sequence:
         # 1. scrape_linkedin_search: initial snapshot (login wall check)
         # 2. scroll_job_panel: snapshot (card count check)
-        # 3. scroll_job_panel: click/type/wait → snapshot (scroll iteration)
-        # 4. scroll_job_panel: same count → done
+        # 3. scroll_job_panel: click/type/wait → snapshot (scroll iteration, stable 1)
+        # 4. scroll_job_panel: click/type/wait → snapshot (scroll iteration, stable 2 → done)
         # 5. scrape_search_page uses the snapshot from scroll
         # 6. resolve_external_url: navigate → snapshot (job detail)
         # 7. resolve_external_url: after click → get_tabs
@@ -1201,7 +1201,8 @@ class TestRunDiscovery:
             snapshot_sequence=[
                 search_page_snap,   # login wall check
                 search_page_snap,   # scroll_job_panel: initial count
-                search_page_snap,   # scroll_job_panel: after scroll (same count → done)
+                search_page_snap,   # scroll_job_panel: after scroll (stable count 1)
+                search_page_snap,   # scroll_job_panel: after scroll (stable count 2 → done)
                 job_detail_snap,    # resolve_external_url: job detail page
                 direct_apply_form_snap,  # classify_external_page: external page
                 direct_apply_form_snap,  # classify_external_page: loop check
@@ -1299,6 +1300,7 @@ class TestRunDiscovery:
                 search_page_snap,
                 search_page_snap,
                 search_page_snap,
+                search_page_snap,
                 job_detail_snap,
                 direct_apply_form_snap,
                 direct_apply_form_snap,
@@ -1382,6 +1384,7 @@ class TestRunDiscovery:
 
         browser = FakeDiscoveryBrowser(
             snapshot_sequence=[
+                search_page_snap,
                 search_page_snap,
                 search_page_snap,
                 search_page_snap,

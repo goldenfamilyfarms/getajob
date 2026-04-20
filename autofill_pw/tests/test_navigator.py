@@ -4,12 +4,14 @@ Tests cover:
 - navigate_to_job: success path, timeout handling, general error handling
 - find_and_click_apply_button: Easy Apply button, plain Apply button,
   no button found, priority (Easy Apply preferred over Apply),
-  nested buttons, non-button elements ignored
+  nested buttons, non-button elements ignored, external apply indicators
 - _find_apply_button: internal helper for button discovery
+- detect_apply_type: classification of apply button types
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 import pytest
@@ -17,6 +19,7 @@ import pytest
 from autofill_pw.models import FillResult
 from autofill_pw.navigator import (
     _find_apply_button,
+    detect_apply_type,
     find_and_click_apply_button,
     navigate_to_job,
 )
@@ -435,3 +438,331 @@ class TestFindAndClickApplyButton:
 
         assert result == form_snap
         assert "deep_b" in browser.click_calls
+
+
+# ---------------------------------------------------------------------------
+# External apply indicator detection (Requirement 9.1)
+# ---------------------------------------------------------------------------
+
+class TestExternalApplyDetection:
+    """Tests for external apply indicator detection in _find_apply_button."""
+
+    def test_detects_external_apply_on_company_website(self):
+        """External button with 'on company website' (no 'apply') is detected."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "link", "name": "Continue on company website", "ref": "ext1"},
+            ],
+        }
+        ref, name = _find_apply_button(snap)
+        assert ref == "ext1"
+        assert name == "Continue on company website"
+
+    def test_detects_external_apply_on_company_link(self):
+        """Link with 'on company' indicator is detected."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "link", "name": "View on company site", "ref": "ext2"},
+            ],
+        }
+        ref, name = _find_apply_button(snap)
+        assert ref == "ext2"
+
+    def test_apply_on_company_website_matches_apply_keyword(self):
+        """'Apply on company website' contains 'apply' so matches apply keyword."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Apply on company website", "ref": "b1"},
+            ],
+        }
+        ref, name = _find_apply_button(snap)
+        assert ref == "b1"
+        assert name == "Apply on company website"
+
+
+# ---------------------------------------------------------------------------
+# Priority ordering: Easy Apply > Apply > external (Requirement 9.2)
+# ---------------------------------------------------------------------------
+
+class TestApplyButtonPriority:
+    """Tests for apply button priority ordering."""
+
+    def test_easy_apply_over_external(self):
+        """Easy Apply has higher priority than external apply."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "link", "name": "Continue on company website", "ref": "ext1"},
+                {"role": "button", "name": "Easy Apply", "ref": "ea1"},
+            ],
+        }
+        ref, name = _find_apply_button(snap)
+        assert ref == "ea1"
+        assert name == "Easy Apply"
+
+    def test_apply_over_external(self):
+        """Plain Apply has higher priority than external apply."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "link", "name": "Continue on company website", "ref": "ext1"},
+                {"role": "button", "name": "Apply", "ref": "a1"},
+            ],
+        }
+        ref, name = _find_apply_button(snap)
+        assert ref == "a1"
+        assert name == "Apply"
+
+    def test_easy_apply_over_apply_over_external(self):
+        """All three types present: Easy Apply > Apply > external."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "link", "name": "Continue on company website", "ref": "ext1"},
+                {"role": "button", "name": "Apply", "ref": "a1"},
+                {"role": "button", "name": "Easy Apply", "ref": "ea1"},
+            ],
+        }
+        ref, name = _find_apply_button(snap)
+        assert ref == "ea1"
+        assert name == "Easy Apply"
+
+    def test_external_selected_when_only_option(self):
+        """External apply is selected when it's the only option."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Save", "ref": "s1"},
+                {"role": "link", "name": "Continue on company website", "ref": "ext1"},
+            ],
+        }
+        ref, name = _find_apply_button(snap)
+        assert ref == "ext1"
+
+
+# ---------------------------------------------------------------------------
+# detect_apply_type (Requirement 9.3)
+# ---------------------------------------------------------------------------
+
+class TestDetectApplyType:
+    """Tests for detect_apply_type classification."""
+
+    def test_returns_easy_apply_for_easy_apply_button(self):
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Easy Apply", "ref": "b1"},
+            ],
+        }
+        assert detect_apply_type(snap) == "easy_apply"
+
+    def test_returns_external_for_apply_on_company_website(self):
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Apply on company website", "ref": "b1"},
+            ],
+        }
+        assert detect_apply_type(snap) == "external"
+
+    def test_returns_none_when_no_apply_button(self):
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Save", "ref": "b1"},
+                {"role": "button", "name": "Share", "ref": "b2"},
+            ],
+        }
+        assert detect_apply_type(snap) == "none"
+
+    def test_returns_none_for_empty_snapshot(self):
+        assert detect_apply_type({}) == "none"
+
+    def test_easy_apply_takes_precedence_over_external(self):
+        """When both Easy Apply and external are present, easy_apply wins."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Apply on company website", "ref": "b1"},
+                {"role": "button", "name": "Easy Apply", "ref": "b2"},
+            ],
+        }
+        assert detect_apply_type(snap) == "easy_apply"
+
+    def test_case_insensitive_easy_apply(self):
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "EASY APPLY", "ref": "b1"},
+            ],
+        }
+        assert detect_apply_type(snap) == "easy_apply"
+
+    def test_returns_exactly_one_of_three_values(self):
+        """detect_apply_type always returns one of the three valid values."""
+        valid_values = {"easy_apply", "external", "none"}
+        snapshots = [
+            {"role": "document", "name": "", "ref": "root", "children": [
+                {"role": "button", "name": "Easy Apply", "ref": "b1"},
+            ]},
+            {"role": "document", "name": "", "ref": "root", "children": [
+                {"role": "button", "name": "Apply on company website", "ref": "b1"},
+            ]},
+            {"role": "document", "name": "", "ref": "root", "children": [
+                {"role": "button", "name": "Save", "ref": "b1"},
+            ]},
+            {},
+        ]
+        for snap in snapshots:
+            result = detect_apply_type(snap)
+            assert result in valid_values, f"Got unexpected value: {result}"
+
+    def test_nested_easy_apply_detected(self):
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {
+                    "role": "main",
+                    "name": "",
+                    "ref": "m1",
+                    "children": [
+                        {"role": "button", "name": "Easy Apply", "ref": "b1"},
+                    ],
+                },
+            ],
+        }
+        assert detect_apply_type(snap) == "easy_apply"
+
+    def test_ignores_non_button_roles(self):
+        """Non-button/link roles with apply text are ignored."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "heading", "name": "Easy Apply", "ref": "h1"},
+                {"role": "textbox", "name": "Apply", "ref": "t1"},
+            ],
+        }
+        assert detect_apply_type(snap) == "none"
+
+    def test_link_role_detected(self):
+        """Links with apply text are detected."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "link", "name": "Apply on company website", "ref": "l1"},
+            ],
+        }
+        assert detect_apply_type(snap) == "external"
+
+
+# ---------------------------------------------------------------------------
+# Unrecognized button patterns return None with warning (Requirement 9.4)
+# ---------------------------------------------------------------------------
+
+class TestUnrecognizedButtonPatterns:
+    """Tests for unrecognized button patterns returning None with warning."""
+
+    def test_unrecognized_buttons_return_none(self):
+        """Buttons without apply-related names return None."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Submit Interest", "ref": "b1"},
+                {"role": "button", "name": "Request Info", "ref": "b2"},
+                {"role": "link", "name": "Learn More", "ref": "l1"},
+            ],
+        }
+        browser = FakeNavigatorBrowser()
+        result = find_and_click_apply_button(snap, browser=browser)
+        assert result is None
+
+    def test_warning_logged_when_no_apply_button(self, caplog):
+        """A warning is logged when no apply button is found."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Submit Interest", "ref": "b1"},
+            ],
+        }
+        browser = FakeNavigatorBrowser()
+
+        with caplog.at_level(logging.WARNING, logger="autofill_pw.navigator"):
+            result = find_and_click_apply_button(snap, browser=browser)
+
+        assert result is None
+        assert any(
+            "No apply button found" in record.message
+            for record in caplog.records
+        ), "Expected warning about no apply button found"
+
+    def test_warning_logged_for_empty_snapshot(self, caplog):
+        """A warning is logged for an empty snapshot with no buttons."""
+        browser = FakeNavigatorBrowser()
+
+        with caplog.at_level(logging.WARNING, logger="autofill_pw.navigator"):
+            result = find_and_click_apply_button({}, browser=browser)
+
+        assert result is None
+        assert any(
+            "No apply button found" in record.message
+            for record in caplog.records
+        )
+
+    def test_no_warning_when_apply_button_found(self, caplog):
+        """No warning is logged when an apply button is successfully found."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Easy Apply", "ref": "b1"},
+            ],
+        }
+        browser = FakeNavigatorBrowser(snapshot_return={"role": "dialog"})
+
+        with caplog.at_level(logging.WARNING, logger="autofill_pw.navigator"):
+            result = find_and_click_apply_button(snap, browser=browser)
+
+        assert result is not None
+        warning_records = [
+            r for r in caplog.records
+            if r.levelno >= logging.WARNING and "No apply button" in r.message
+        ]
+        assert len(warning_records) == 0

@@ -268,6 +268,62 @@ class TestDetectNavigationButton:
         assert ref is None
         assert btn_type is None
 
+    # -- Task 7.1: Additional verification tests --
+
+    def test_save_and_continue_classified_as_next(self):
+        """'Save and Continue' contains 'continue' keyword → type 'next'.
+
+        Validates: Requirements 3.1, 3.6
+        """
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Save and Continue", "ref": "b1"},
+            ],
+        }
+        ref, btn_type = detect_navigation_button(snap)
+        assert ref == "b1"
+        assert btn_type == "next"
+
+    def test_submit_priority_over_review_and_next(self):
+        """When submit, review, and next are all present, submit wins.
+
+        Validates: Requirements 3.6, 3.7
+        """
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Next", "ref": "b1"},
+                {"role": "button", "name": "Review", "ref": "b2"},
+                {"role": "button", "name": "Submit Application", "ref": "b3"},
+            ],
+        }
+        ref, btn_type = detect_navigation_button(snap)
+        assert ref == "b3"
+        assert btn_type == "submit"
+
+    def test_save_and_continue_loses_to_submit(self):
+        """Submit takes priority over 'Save and Continue' (next type).
+
+        Validates: Requirements 3.6, 3.7
+        """
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Save and Continue", "ref": "b1"},
+                {"role": "button", "name": "Submit", "ref": "b2"},
+            ],
+        }
+        ref, btn_type = detect_navigation_button(snap)
+        assert ref == "b2"
+        assert btn_type == "submit"
+
 
 # ---------------------------------------------------------------------------
 # is_same_page
@@ -320,6 +376,74 @@ class TestIsSamePage:
 
     def test_one_empty_one_not_are_different(self):
         assert is_same_page({}, {"role": "document"}) is False
+
+    # -- Task 7.1: Additional verification tests --
+
+    def test_structurally_identical_deep_snapshots_return_true(self):
+        """Deeply nested but structurally identical snapshots are same.
+
+        Validates: Requirements 6.5
+        """
+        snap1 = {
+            "role": "document",
+            "name": "Page",
+            "ref": "root",
+            "children": [
+                {
+                    "role": "group",
+                    "name": "Section",
+                    "ref": "g1",
+                    "children": [
+                        {"role": "textbox", "name": "First Name", "ref": "t1"},
+                        {"role": "textbox", "name": "Last Name", "ref": "t2"},
+                    ],
+                },
+                {"role": "button", "name": "Next", "ref": "b1"},
+            ],
+        }
+        # Build an identical structure as a separate object
+        snap2 = {
+            "role": "document",
+            "name": "Page",
+            "ref": "root",
+            "children": [
+                {
+                    "role": "group",
+                    "name": "Section",
+                    "ref": "g1",
+                    "children": [
+                        {"role": "textbox", "name": "First Name", "ref": "t1"},
+                        {"role": "textbox", "name": "Last Name", "ref": "t2"},
+                    ],
+                },
+                {"role": "button", "name": "Next", "ref": "b1"},
+            ],
+        }
+        assert snap1 is not snap2  # different objects
+        assert is_same_page(snap1, snap2) is True
+
+    def test_same_structure_different_values_return_false(self):
+        """Same shape but different field values → not same page.
+
+        Validates: Requirements 6.5
+        """
+        snap1 = {
+            "role": "document",
+            "name": "Page 1",
+            "ref": "root",
+            "children": [
+                {"role": "textbox", "name": "First Name", "ref": "t1", "value": ""},
+            ],
+        }
+        snap2 = {
+            "role": "document",
+            "name": "Page 1",
+            "ref": "root",
+            "children": [
+                {"role": "textbox", "name": "First Name", "ref": "t1", "value": "John"},
+            ],
+        }
+        assert is_same_page(snap1, snap2) is False
 
 
 # ---------------------------------------------------------------------------
@@ -560,3 +684,84 @@ class TestHandleMultipage:
         handle_multipage(fill_fn, browser=browser)
         assert len(received_snapshots) == 1
         assert received_snapshots[0]["name"] == "Test Page"
+
+    # -- Task 7.1: Additional verification tests --
+
+    def test_multipage_submit_returns_manual_attention(self):
+        """Multi-step form ending with submit produces manual_attention.
+
+        Simulates a 2-step flow where page 1 has 'Save and Continue' (next)
+        and page 2 has 'Submit Application' (submit). The handler should
+        navigate through page 1 and stop at page 2 with manual_attention.
+
+        Validates: Requirements 3.1, 3.6, 3.7
+        """
+        page1 = self._make_page_snapshot(
+            "Step 1 - My Information",
+            fields=[{"role": "textbox", "name": "Name", "ref": "t1"}],
+            nav_button={"role": "button", "name": "Save and Continue", "ref": "b1"},
+        )
+        page2 = self._make_page_snapshot(
+            "Step 2 - Review",
+            fields=[{"role": "textbox", "name": "Summary", "ref": "t2"}],
+            nav_button={"role": "button", "name": "Submit Application", "ref": "b2"},
+        )
+        # Sequence: snap(page1), snap(page1 post-fill), snap(page2), snap(page2 post-fill)
+        browser = FakeBrowser(snapshots=[page1, page1, page2, page2])
+
+        call_count = {"n": 0}
+
+        def fill_fn(snapshot: dict) -> list[FillResult]:
+            call_count["n"] += 1
+            return [
+                FillResult(
+                    field_name=f"field_{call_count['n']}",
+                    status="success",
+                    value_intended=f"val_{call_count['n']}",
+                ),
+            ]
+
+        results = handle_multipage(fill_fn, browser=browser)
+
+        # Page 1 fill + Page 2 fill + submit manual_attention marker
+        assert len(results) == 3
+        assert results[0].status == "success"
+        assert results[1].status == "success"
+        assert results[2].status == "manual_attention"
+        assert results[2].field_name == "__submit__"
+        assert "submit button found" in results[2].error
+
+        # "Save and Continue" was clicked (navigated page 1)
+        assert "b1" in browser.click_calls
+        # "Submit Application" was NOT clicked (stopped for review)
+        assert "b2" not in browser.click_calls
+
+    def test_loop_detection_with_identical_post_navigation_snapshot(self):
+        """Loop detection triggers when navigation doesn't change the page.
+
+        Validates: Requirements 6.5
+        """
+        page = self._make_page_snapshot(
+            "Stuck Page",
+            fields=[
+                {"role": "textbox", "name": "Name", "ref": "t1"},
+                {"role": "textbox", "name": "Email", "ref": "t2"},
+            ],
+            nav_button={"role": "button", "name": "Next", "ref": "b1"},
+        )
+        # snap(page), snap(page post-fill), snap(page again = identical = loop)
+        browser = FakeBrowser(snapshots=[page, page, page])
+
+        def fill_fn(snapshot: dict) -> list[FillResult]:
+            return [
+                FillResult(field_name="Name", status="success", value_intended="John"),
+            ]
+
+        results = handle_multipage(fill_fn, browser=browser)
+
+        # Fill result from page 1 + loop detection failure
+        assert len(results) == 2
+        assert results[0].status == "success"
+        assert results[1].status == "failed"
+        assert results[1].field_name == "__navigation__"
+        assert "loop detected" in results[1].error

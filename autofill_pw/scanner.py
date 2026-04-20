@@ -46,7 +46,13 @@ INTERACTIVE_ROLES: set[str] = {
 _STANDARD_KEYWORDS: list[str] = [
     "first name",
     "last name",
+    "full name",
+    "legal name",
+    "preferred name",
     "email",
+    "phone number",
+    "mobile phone",
+    "phone extension",
     "phone",
     "city",
     "state",
@@ -56,6 +62,18 @@ _STANDARD_KEYWORDS: list[str] = [
     "address",
     "country",
     "linkedin",
+    "resume",
+    "cover letter",
+    "location",
+    "preferred location",
+    "how did you hear",
+    "compensation",
+    "salary",
+]
+
+# Workday-specific interactive selectors for custom dropdown controls.
+WORKDAY_INTERACTIVE_SELECTORS: list[str] = [
+    'button[aria-haspopup="listbox"]',  # Workday custom dropdowns
 ]
 
 
@@ -104,10 +122,46 @@ def classify_field(name: str) -> str:
 
 # ── Snapshot traversal ─────────────────────────────────────────────────────
 
+def _is_workday_dropdown(node: dict) -> bool:
+    """Return True if *node* is a Workday-style button dropdown.
+
+    Workday uses ``button[aria-haspopup="listbox"]`` instead of native
+    ``<select>`` elements.  In accessibility snapshots these appear as
+    nodes with ``role="button"`` and a ``data-automation-id`` attribute,
+    or with ``aria-haspopup`` set to ``"listbox"``.
+
+    The honeypot field ``data-automation-id="beecatcher"`` is explicitly
+    excluded.
+    """
+    role = node.get("role", "").lower()
+    if role != "button":
+        return False
+
+    attrs = node.get("attributes", {})
+    automation_id = attrs.get("data-automation-id", "")
+
+    # Never fill the Workday honeypot field.
+    if automation_id == "beecatcher":
+        return False
+
+    haspopup = attrs.get("aria-haspopup", node.get("haspopup", ""))
+    if haspopup == "listbox":
+        return True
+
+    # Workday buttons with a data-automation-id that look like form
+    # controls (e.g. country, state selectors).
+    if automation_id and automation_id not in ("click_filter",):
+        return True
+
+    return False
+
+
 def _traverse(node: dict, results: list[FieldDescriptor]) -> None:
     """Recursively walk the accessibility snapshot tree.
 
-    Collects interactive elements into *results*.
+    Collects interactive elements into *results*.  Also detects
+    Workday-specific button-dropdown controls and treats them as
+    combobox fields.
     """
     role = node.get("role", "")
     name = node.get("name", "")
@@ -123,6 +177,18 @@ def _traverse(node: dict, results: list[FieldDescriptor]) -> None:
         results.append(
             FieldDescriptor(
                 role=role,
+                name=name,
+                value=value,
+                ref=ref,
+                field_type=field_type,
+            )
+        )
+    elif _is_workday_dropdown(node):
+        # Treat Workday button-dropdowns as combobox fields.
+        field_type = classify_field(name)
+        results.append(
+            FieldDescriptor(
+                role="combobox",
                 name=name,
                 value=value,
                 ref=ref,

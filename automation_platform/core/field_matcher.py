@@ -26,7 +26,12 @@ logger = logging.getLogger(__name__)
 STANDARD_FIELD_MAP: dict[str, str] = {
     "first name": "first_name",
     "last name": "last_name",
+    "full name": "full_name",
+    "legal name": "full_name",
+    "preferred name": "preferred_first_name",
     "email": "email",
+    "phone number": "phone",
+    "mobile phone": "phone",
     "phone": "phone",
     "city": "city",
     "state": "state",
@@ -35,7 +40,9 @@ STANDARD_FIELD_MAP: dict[str, str] = {
     "postal": "postal_code",
     "address": "address_line1",
     "country": "country",
+    "location": "city",
     "linkedin": "linkedin",
+    "resume": "resume_path",
 }
 
 

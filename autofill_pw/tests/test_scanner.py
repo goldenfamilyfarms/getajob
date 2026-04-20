@@ -18,6 +18,7 @@ from autofill_pw.scanner import (
     EEOC_PATTERNS,
     INTERACTIVE_ROLES,
     FieldInventory,
+    _is_workday_dropdown,
     classify_field,
     scan_form,
 )
@@ -97,7 +98,7 @@ class TestClassifyField:
     def test_custom_question_fallback(self):
         """Labels without EEOC or standard keywords are custom_question."""
         assert classify_field("How many years of experience?") == "custom_question"
-        assert classify_field("Salary expectations") == "custom_question"
+        assert classify_field("What programming language do you prefer?") == "custom_question"
 
     def test_empty_label(self):
         """An empty label falls through to custom_question."""
@@ -406,3 +407,505 @@ class TestFieldInventory:
         )
         assert len(inv.standard_fields) == 1
         assert len(inv.eeoc_fields) == 1
+
+
+# ---------------------------------------------------------------------------
+# Helpers — Workday-specific node builders
+# ---------------------------------------------------------------------------
+
+def _workday_button(
+    name: str = "Country",
+    ref: str = "wb1",
+    haspopup: str = "listbox",
+    automation_id: str | None = None,
+    children: list | None = None,
+) -> dict:
+    """Build a Workday-style button dropdown node with attributes."""
+    node: dict = {"role": "button", "name": name, "ref": ref}
+    attrs: dict = {}
+    if haspopup:
+        attrs["aria-haspopup"] = haspopup
+    if automation_id:
+        attrs["data-automation-id"] = automation_id
+    if attrs:
+        node["attributes"] = attrs
+    if children is not None:
+        node["children"] = children
+    return node
+
+
+def _beecatcher_node(ref: str = "bee1") -> dict:
+    """Build a Workday honeypot (beecatcher) button node."""
+    return _workday_button(
+        name="",
+        ref=ref,
+        haspopup="listbox",
+        automation_id="beecatcher",
+    )
+
+
+# ---------------------------------------------------------------------------
+# _is_workday_dropdown — unit tests
+# ---------------------------------------------------------------------------
+
+class TestIsWorkdayDropdown:
+    """Tests for _is_workday_dropdown detection logic."""
+
+    def test_button_with_haspopup_listbox_detected(self):
+        """A button with aria-haspopup='listbox' is a Workday dropdown."""
+        node = _workday_button(name="Country", haspopup="listbox")
+        assert _is_workday_dropdown(node) is True
+
+    def test_button_without_haspopup_not_detected(self):
+        """A plain button without aria-haspopup is not a Workday dropdown."""
+        node = {"role": "button", "name": "Submit", "ref": "b1"}
+        assert _is_workday_dropdown(node) is False
+
+    def test_non_button_role_not_detected(self):
+        """Nodes with non-button roles are never Workday dropdowns."""
+        node = {"role": "textbox", "name": "Name", "ref": "t1",
+                "attributes": {"aria-haspopup": "listbox"}}
+        assert _is_workday_dropdown(node) is False
+
+    def test_beecatcher_excluded(self):
+        """The beecatcher honeypot button is not a Workday dropdown."""
+        node = _beecatcher_node()
+        assert _is_workday_dropdown(node) is False
+
+    def test_button_with_automation_id_detected(self):
+        """A button with a data-automation-id (non-beecatcher) is detected."""
+        node = _workday_button(
+            name="State",
+            haspopup="",
+            automation_id="stateDropdown",
+        )
+        assert _is_workday_dropdown(node) is True
+
+    def test_button_with_click_filter_automation_id_not_detected(self):
+        """click_filter automation-id buttons are not Workday dropdowns."""
+        node = _workday_button(
+            name="",
+            haspopup="",
+            automation_id="click_filter",
+        )
+        assert _is_workday_dropdown(node) is False
+
+    def test_haspopup_dialog_not_detected(self):
+        """aria-haspopup='dialog' is not a listbox dropdown."""
+        node = _workday_button(name="Help", haspopup="dialog")
+        # haspopup is not "listbox", and no automation_id, so not detected
+        assert _is_workday_dropdown(node) is False
+
+    def test_haspopup_as_top_level_key(self):
+        """Some snapshots put haspopup as a top-level key instead of in attributes."""
+        node = {"role": "button", "name": "Country", "ref": "b1",
+                "haspopup": "listbox"}
+        assert _is_workday_dropdown(node) is True
+
+
+# ---------------------------------------------------------------------------
+# scan_form — Workday button dropdown integration
+# ---------------------------------------------------------------------------
+
+class TestScanFormWorkdayDropdowns:
+    """Tests for scan_form handling Workday button dropdowns."""
+
+    def test_workday_dropdown_appears_as_combobox(self):
+        """Workday button dropdowns are classified as combobox fields."""
+        snap = _snapshot(
+            _workday_button(name="Country", ref="wb1"),
+        )
+        inv = scan_form(snap)
+        total = (
+            len(inv.standard_fields)
+            + len(inv.custom_questions)
+            + len(inv.eeoc_fields)
+            + len(inv.file_inputs)
+        )
+        assert total == 1
+        # Country is a standard field keyword
+        assert len(inv.standard_fields) == 1
+        fd = inv.standard_fields[0]
+        assert fd.role == "combobox"
+        assert fd.name == "Country"
+
+    def test_beecatcher_excluded_from_inventory(self):
+        """Honeypot beecatcher nodes are excluded from the FieldInventory."""
+        snap = _snapshot(
+            _workday_button(name="Country", ref="wb1"),
+            _beecatcher_node(ref="bee1"),
+        )
+        inv = scan_form(snap)
+        total = (
+            len(inv.standard_fields)
+            + len(inv.custom_questions)
+            + len(inv.eeoc_fields)
+            + len(inv.file_inputs)
+        )
+        # Only the Country dropdown should appear, not the beecatcher
+        assert total == 1
+        assert inv.standard_fields[0].name == "Country"
+
+    def test_multiple_workday_dropdowns(self):
+        """Multiple Workday dropdowns are all detected."""
+        snap = _snapshot(
+            _workday_button(name="Country", ref="wb1"),
+            _workday_button(name="State", ref="wb2"),
+            _workday_button(name="Gender", ref="wb3"),
+        )
+        inv = scan_form(snap)
+        total = (
+            len(inv.standard_fields)
+            + len(inv.custom_questions)
+            + len(inv.eeoc_fields)
+            + len(inv.file_inputs)
+        )
+        assert total == 3
+        # Country and State are standard, Gender is EEOC
+        assert len(inv.standard_fields) == 2
+        assert len(inv.eeoc_fields) == 1
+
+    def test_workday_dropdown_mixed_with_native_fields(self):
+        """Workday dropdowns coexist with native interactive fields."""
+        snap = _snapshot(
+            _node(role="textbox", name="First Name", ref="e1"),
+            _workday_button(name="Country", ref="wb1"),
+            _node(role="textbox", name="Email", ref="e2"),
+            _beecatcher_node(ref="bee1"),
+        )
+        inv = scan_form(snap)
+        total = (
+            len(inv.standard_fields)
+            + len(inv.custom_questions)
+            + len(inv.eeoc_fields)
+            + len(inv.file_inputs)
+        )
+        # First Name, Email, Country — beecatcher excluded
+        assert total == 3
+        assert len(inv.standard_fields) == 3
+
+    def test_beecatcher_only_snapshot(self):
+        """A snapshot with only a beecatcher produces an empty inventory."""
+        snap = _snapshot(_beecatcher_node())
+        inv = scan_form(snap)
+        total = (
+            len(inv.standard_fields)
+            + len(inv.custom_questions)
+            + len(inv.eeoc_fields)
+            + len(inv.file_inputs)
+        )
+        assert total == 0
+
+    def test_nested_workday_dropdown(self):
+        """Workday dropdowns nested inside groups are detected."""
+        snap = _node(
+            role="document",
+            name="",
+            ref="root",
+            children=[
+                _node(
+                    role="group",
+                    name="Location",
+                    ref="g1",
+                    children=[
+                        _workday_button(name="Country", ref="wb1"),
+                        _workday_button(name="State", ref="wb2"),
+                    ],
+                ),
+            ],
+        )
+        inv = scan_form(snap)
+        assert len(inv.standard_fields) == 2
+
+
+# ---------------------------------------------------------------------------
+# Workday Step 4–6 Snapshot Tests
+# ---------------------------------------------------------------------------
+
+# Realistic Workday step snapshots for steps 4 (Voluntary Disclosures),
+# 5 (Self Identify), and 6 (Review).
+
+def _workday_step4_snapshot() -> dict:
+    """Workday Step 4: Voluntary Disclosures.
+
+    Typical EEOC fields: veteran status, disability status.
+    """
+    return _node(
+        role="document",
+        name="Voluntary Disclosures",
+        ref="root",
+        children=[
+            _node(role="heading", name="Voluntary Disclosures", ref="h1"),
+            _node(
+                role="group",
+                name="Veteran Status",
+                ref="g1",
+                children=[
+                    _workday_button(
+                        name="Are you a veteran?",
+                        ref="wd_vet",
+                        automation_id="veteranStatus",
+                    ),
+                ],
+            ),
+            _node(
+                role="group",
+                name="Disability Status",
+                ref="g2",
+                children=[
+                    _workday_button(
+                        name="Do you have a disability?",
+                        ref="wd_dis",
+                        automation_id="disabilityStatus",
+                    ),
+                ],
+            ),
+            # Honeypot field that should be excluded
+            _beecatcher_node(ref="bee_step4"),
+            _node(role="button", name="Save and Continue", ref="nav_next"),
+        ],
+    )
+
+
+def _workday_step5_snapshot() -> dict:
+    """Workday Step 5: Self Identify.
+
+    Typical fields: gender, ethnicity, veteran self-identification.
+    """
+    return _node(
+        role="document",
+        name="Self Identify",
+        ref="root",
+        children=[
+            _node(role="heading", name="Self Identify", ref="h1"),
+            _node(
+                role="group",
+                name="Gender",
+                ref="g1",
+                children=[
+                    _workday_button(
+                        name="Gender",
+                        ref="wd_gender",
+                        automation_id="genderDropdown",
+                    ),
+                ],
+            ),
+            _node(
+                role="group",
+                name="Ethnicity",
+                ref="g2",
+                children=[
+                    _workday_button(
+                        name="Ethnicity",
+                        ref="wd_eth",
+                        automation_id="ethnicityDropdown",
+                    ),
+                ],
+            ),
+            _node(
+                role="group",
+                name="Veteran Self-Identification",
+                ref="g3",
+                children=[
+                    _workday_button(
+                        name="Veteran Status",
+                        ref="wd_vet_self",
+                        automation_id="veteranSelfId",
+                    ),
+                ],
+            ),
+            # Honeypot
+            _beecatcher_node(ref="bee_step5"),
+            _node(role="button", name="Save and Continue", ref="nav_next"),
+        ],
+    )
+
+
+def _workday_step6_snapshot() -> dict:
+    """Workday Step 6: Review.
+
+    Typically has a submit button and summary/review text.
+    May have a few editable fields or confirmation checkboxes.
+    """
+    return _node(
+        role="document",
+        name="Review",
+        ref="root",
+        children=[
+            _node(role="heading", name="Review and Submit", ref="h1"),
+            _node(role="paragraph", name="Please review your application", ref="p1"),
+            _node(
+                role="group",
+                name="Certification",
+                ref="g1",
+                children=[
+                    _node(
+                        role="checkbox",
+                        name="I certify that the information provided is accurate",
+                        ref="wd_cert",
+                    ),
+                ],
+            ),
+            # Honeypot
+            _beecatcher_node(ref="bee_step6"),
+            _node(role="button", name="Submit", ref="nav_submit"),
+        ],
+    )
+
+
+class TestWorkdayStep4VoluntaryDisclosures:
+    """Tests for Workday Step 4 (Voluntary Disclosures) field scanning."""
+
+    def test_step4_extracts_eeoc_fields(self):
+        """Step 4 veteran and disability dropdowns are classified as EEOC."""
+        snap = _workday_step4_snapshot()
+        inv = scan_form(snap)
+        assert len(inv.eeoc_fields) == 2
+        names = {fd.name for fd in inv.eeoc_fields}
+        assert "Are you a veteran?" in names
+        assert "Do you have a disability?" in names
+
+    def test_step4_dropdowns_are_combobox(self):
+        """Step 4 Workday dropdowns appear with role='combobox'."""
+        snap = _workday_step4_snapshot()
+        inv = scan_form(snap)
+        for fd in inv.eeoc_fields:
+            assert fd.role == "combobox"
+
+    def test_step4_beecatcher_excluded(self):
+        """Step 4 honeypot is excluded from inventory."""
+        snap = _workday_step4_snapshot()
+        inv = scan_form(snap)
+        all_refs = [
+            fd.ref
+            for fd in (
+                inv.standard_fields
+                + inv.custom_questions
+                + inv.eeoc_fields
+                + inv.file_inputs
+            )
+        ]
+        assert "bee_step4" not in all_refs
+
+    def test_step4_total_field_count(self):
+        """Step 4 has exactly 2 interactive fields (excluding nav buttons and honeypot)."""
+        snap = _workday_step4_snapshot()
+        inv = scan_form(snap)
+        total = (
+            len(inv.standard_fields)
+            + len(inv.custom_questions)
+            + len(inv.eeoc_fields)
+            + len(inv.file_inputs)
+        )
+        assert total == 2
+
+
+class TestWorkdayStep5SelfIdentify:
+    """Tests for Workday Step 5 (Self Identify) field scanning."""
+
+    def test_step5_extracts_eeoc_fields(self):
+        """Step 5 gender, ethnicity, and veteran fields are EEOC."""
+        snap = _workday_step5_snapshot()
+        inv = scan_form(snap)
+        assert len(inv.eeoc_fields) == 3
+        names = {fd.name for fd in inv.eeoc_fields}
+        assert "Gender" in names
+        assert "Ethnicity" in names
+        assert "Veteran Status" in names
+
+    def test_step5_dropdowns_are_combobox(self):
+        """Step 5 Workday dropdowns appear with role='combobox'."""
+        snap = _workday_step5_snapshot()
+        inv = scan_form(snap)
+        for fd in inv.eeoc_fields:
+            assert fd.role == "combobox"
+
+    def test_step5_beecatcher_excluded(self):
+        """Step 5 honeypot is excluded from inventory."""
+        snap = _workday_step5_snapshot()
+        inv = scan_form(snap)
+        all_refs = [
+            fd.ref
+            for fd in (
+                inv.standard_fields
+                + inv.custom_questions
+                + inv.eeoc_fields
+                + inv.file_inputs
+            )
+        ]
+        assert "bee_step5" not in all_refs
+
+    def test_step5_total_field_count(self):
+        """Step 5 has exactly 3 interactive fields."""
+        snap = _workday_step5_snapshot()
+        inv = scan_form(snap)
+        total = (
+            len(inv.standard_fields)
+            + len(inv.custom_questions)
+            + len(inv.eeoc_fields)
+            + len(inv.file_inputs)
+        )
+        assert total == 3
+
+
+class TestWorkdayStep6Review:
+    """Tests for Workday Step 6 (Review) field scanning."""
+
+    def test_step6_extracts_certification_checkbox(self):
+        """Step 6 has a certification checkbox as a custom question."""
+        snap = _workday_step6_snapshot()
+        inv = scan_form(snap)
+        # The checkbox label doesn't match EEOC or standard keywords
+        assert len(inv.custom_questions) == 1
+        assert "certify" in inv.custom_questions[0].name.lower()
+
+    def test_step6_checkbox_role_preserved(self):
+        """Step 6 certification checkbox retains its checkbox role."""
+        snap = _workday_step6_snapshot()
+        inv = scan_form(snap)
+        assert inv.custom_questions[0].role == "checkbox"
+
+    def test_step6_beecatcher_excluded(self):
+        """Step 6 honeypot is excluded from inventory."""
+        snap = _workday_step6_snapshot()
+        inv = scan_form(snap)
+        all_refs = [
+            fd.ref
+            for fd in (
+                inv.standard_fields
+                + inv.custom_questions
+                + inv.eeoc_fields
+                + inv.file_inputs
+            )
+        ]
+        assert "bee_step6" not in all_refs
+
+    def test_step6_total_field_count(self):
+        """Step 6 has exactly 1 interactive field (the certification checkbox)."""
+        snap = _workday_step6_snapshot()
+        inv = scan_form(snap)
+        total = (
+            len(inv.standard_fields)
+            + len(inv.custom_questions)
+            + len(inv.eeoc_fields)
+            + len(inv.file_inputs)
+        )
+        assert total == 1
+
+    def test_step6_non_interactive_elements_excluded(self):
+        """Step 6 heading, paragraph, and submit button are not in inventory."""
+        snap = _workday_step6_snapshot()
+        inv = scan_form(snap)
+        all_names = [
+            fd.name
+            for fd in (
+                inv.standard_fields
+                + inv.custom_questions
+                + inv.eeoc_fields
+                + inv.file_inputs
+            )
+        ]
+        assert "Review and Submit" not in all_names
+        assert "Please review your application" not in all_names
+        # Submit button is not in INTERACTIVE_ROLES and not a Workday dropdown
+        assert "Submit" not in all_names

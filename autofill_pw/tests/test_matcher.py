@@ -64,9 +64,11 @@ def _make_field(name: str, field_type: str = "standard_field") -> FieldDescripto
 class TestStandardFieldMap:
     def test_contains_expected_keywords(self):
         expected_keywords = {
-            "first name", "last name", "email", "phone", "city",
-            "state", "province", "zip", "postal", "address",
-            "country", "linkedin",
+            "first name", "last name", "full name", "legal name",
+            "preferred name", "email", "phone", "phone number",
+            "mobile phone", "city", "state", "province", "zip",
+            "postal", "address", "country", "location", "linkedin",
+            "resume",
         }
         assert set(STANDARD_FIELD_MAP.keys()) == expected_keywords
 

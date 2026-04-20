@@ -19,10 +19,12 @@ import pytest
 from autofill_pw.filler import (
     _extract_options_from_snapshot,
     _find_option_ref,
+    _find_workday_overlay_ref,
     fill_dropdown,
     fill_field,
     fill_file_upload,
     fill_text_field,
+    fill_workday_dropdown,
     find_best_option,
 )
 from autofill_pw.models import FieldDescriptor, FillResult
@@ -615,3 +617,391 @@ class TestFillFieldRetry:
             retry_max=3, retry_backoff=0.01,
         )
         assert result.status == "manual_attention"
+
+
+# ---------------------------------------------------------------------------
+# _extract_options_from_snapshot — menuitemradio role
+# ---------------------------------------------------------------------------
+
+class TestExtractOptionsMenuitemradio:
+    """Additional tests for _extract_options_from_snapshot with menuitemradio role."""
+
+    def test_extracts_menuitemradio_roles(self):
+        snap = {
+            "role": "menu",
+            "name": "",
+            "ref": "m1",
+            "children": [
+                {"role": "menuitemradio", "name": "Male", "ref": "mr1"},
+                {"role": "menuitemradio", "name": "Female", "ref": "mr2"},
+                {"role": "menuitemradio", "name": "Decline to Self Identify", "ref": "mr3"},
+            ],
+        }
+        options = _extract_options_from_snapshot(snap)
+        assert options == ["Male", "Female", "Decline to Self Identify"]
+
+    def test_extracts_mixed_roles(self):
+        """Snapshot with option, menuitem, menuitemradio, and listitem roles."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "option", "name": "Opt A", "ref": "o1"},
+                {"role": "menuitem", "name": "Menu B", "ref": "mi1"},
+                {"role": "menuitemradio", "name": "Radio C", "ref": "mr1"},
+                {"role": "listitem", "name": "List D", "ref": "li1"},
+                {"role": "button", "name": "Not Collected", "ref": "b1"},
+            ],
+        }
+        options = _extract_options_from_snapshot(snap)
+        assert options == ["Opt A", "Menu B", "Radio C", "List D"]
+
+    def test_ignores_non_option_roles(self):
+        """Roles like button, textbox, heading should not be collected."""
+        snap = {
+            "role": "document",
+            "name": "",
+            "ref": "root",
+            "children": [
+                {"role": "button", "name": "Submit", "ref": "b1"},
+                {"role": "textbox", "name": "Name", "ref": "t1"},
+                {"role": "heading", "name": "Title", "ref": "h1"},
+            ],
+        }
+        options = _extract_options_from_snapshot(snap)
+        assert options == []
+
+
+# ---------------------------------------------------------------------------
+# _find_workday_overlay_ref
+# ---------------------------------------------------------------------------
+
+class TestFindWorkdayOverlayRef:
+    """Tests for _find_workday_overlay_ref."""
+
+    def test_returns_click_filter_child_ref(self):
+        """When option has a click_filter overlay child, return the child's ref."""
+        snap = {
+            "role": "listbox",
+            "name": "Country",
+            "ref": "lb1",
+            "children": [
+                {
+                    "role": "option",
+                    "name": "United States",
+                    "ref": "o1",
+                    "children": [
+                        {
+                            "role": "generic",
+                            "name": "",
+                            "ref": "overlay1",
+                            "attributes": {"data-automation-id": "click_filter"},
+                        },
+                    ],
+                },
+                {
+                    "role": "option",
+                    "name": "Canada",
+                    "ref": "o2",
+                    "children": [],
+                },
+            ],
+        }
+        assert _find_workday_overlay_ref(snap, "United States") == "overlay1"
+
+    def test_returns_option_ref_when_no_overlay(self):
+        """When option has no click_filter child, return the option's own ref."""
+        snap = {
+            "role": "listbox",
+            "name": "Country",
+            "ref": "lb1",
+            "children": [
+                {
+                    "role": "option",
+                    "name": "Canada",
+                    "ref": "o2",
+                    "children": [
+                        {"role": "text", "name": "Canada", "ref": "t1"},
+                    ],
+                },
+            ],
+        }
+        assert _find_workday_overlay_ref(snap, "Canada") == "o2"
+
+    def test_returns_none_when_option_not_found(self):
+        """When no option matches the name, return None."""
+        snap = {
+            "role": "listbox",
+            "name": "Country",
+            "ref": "lb1",
+            "children": [
+                {"role": "option", "name": "France", "ref": "o1", "children": []},
+            ],
+        }
+        assert _find_workday_overlay_ref(snap, "Germany") is None
+
+    def test_handles_menuitem_role(self):
+        """click_filter overlay on a menuitem role node."""
+        snap = {
+            "role": "menu",
+            "name": "",
+            "ref": "m1",
+            "children": [
+                {
+                    "role": "menuitem",
+                    "name": "Yes",
+                    "ref": "mi1",
+                    "children": [
+                        {
+                            "role": "generic",
+                            "name": "",
+                            "ref": "cf1",
+                            "attributes": {"data-automation-id": "click_filter"},
+                        },
+                    ],
+                },
+            ],
+        }
+        assert _find_workday_overlay_ref(snap, "Yes") == "cf1"
+
+    def test_handles_listitem_role(self):
+        """click_filter overlay on a listitem role node."""
+        snap = {
+            "role": "list",
+            "name": "",
+            "ref": "l1",
+            "children": [
+                {
+                    "role": "listitem",
+                    "name": "Option X",
+                    "ref": "li1",
+                    "children": [
+                        {
+                            "role": "generic",
+                            "name": "",
+                            "ref": "cf2",
+                            "attributes": {"data-automation-id": "click_filter"},
+                        },
+                    ],
+                },
+            ],
+        }
+        assert _find_workday_overlay_ref(snap, "Option X") == "cf2"
+
+    def test_empty_snapshot(self):
+        assert _find_workday_overlay_ref({}, "anything") is None
+
+    def test_overlay_child_without_ref_falls_back_to_option_ref(self):
+        """If click_filter child has no ref, return the option's ref."""
+        snap = {
+            "role": "listbox",
+            "name": "",
+            "ref": "lb1",
+            "children": [
+                {
+                    "role": "option",
+                    "name": "Test",
+                    "ref": "o1",
+                    "children": [
+                        {
+                            "role": "generic",
+                            "name": "",
+                            "ref": "",
+                            "attributes": {"data-automation-id": "click_filter"},
+                        },
+                    ],
+                },
+            ],
+        }
+        assert _find_workday_overlay_ref(snap, "Test") == "o1"
+
+
+# ---------------------------------------------------------------------------
+# fill_workday_dropdown
+# ---------------------------------------------------------------------------
+
+class TestFillWorkdayDropdown:
+    """Tests for fill_workday_dropdown."""
+
+    def test_success_with_overlay_click(self):
+        """Opens listbox, finds match, clicks overlay ref."""
+        opened_snapshot = {
+            "role": "listbox",
+            "name": "Country",
+            "ref": "lb1",
+            "children": [
+                {
+                    "role": "option",
+                    "name": "United States",
+                    "ref": "o1",
+                    "children": [
+                        {
+                            "role": "generic",
+                            "name": "",
+                            "ref": "overlay1",
+                            "attributes": {"data-automation-id": "click_filter"},
+                        },
+                    ],
+                },
+            ],
+        }
+        browser = FakeBrowser(snapshot_return=opened_snapshot)
+        result = fill_workday_dropdown(
+            "btn1", "United States",
+            browser=browser, field_name="Country",
+        )
+        assert result.status == "success"
+        assert result.value_actual == "United States"
+        assert result.value_intended == "United States"
+        # Should click the button to open, then click the overlay
+        assert "btn1" in browser.click_calls
+        assert "overlay1" in browser.click_calls
+
+    def test_success_without_overlay_clicks_option(self):
+        """When no overlay exists, clicks the option ref directly."""
+        opened_snapshot = {
+            "role": "listbox",
+            "name": "Country",
+            "ref": "lb1",
+            "children": [
+                {
+                    "role": "option",
+                    "name": "Canada",
+                    "ref": "o2",
+                    "children": [],
+                },
+            ],
+        }
+        browser = FakeBrowser(snapshot_return=opened_snapshot)
+        result = fill_workday_dropdown(
+            "btn1", "Canada",
+            browser=browser, field_name="Country",
+        )
+        assert result.status == "success"
+        assert result.value_actual == "Canada"
+        assert "btn1" in browser.click_calls
+        assert "o2" in browser.click_calls
+
+    def test_substring_match(self):
+        """Uses substring matching when no exact match exists."""
+        opened_snapshot = {
+            "role": "listbox",
+            "name": "",
+            "ref": "lb1",
+            "children": [
+                {"role": "option", "name": "United States of America", "ref": "o1", "children": []},
+                {"role": "option", "name": "Canada", "ref": "o2", "children": []},
+            ],
+        }
+        browser = FakeBrowser(snapshot_return=opened_snapshot)
+        result = fill_workday_dropdown(
+            "btn1", "United States",
+            browser=browser, field_name="Country",
+        )
+        assert result.status == "success"
+        assert result.value_actual == "United States of America"
+
+    def test_manual_attention_when_no_match(self):
+        """Returns manual_attention when no option matches."""
+        opened_snapshot = {
+            "role": "listbox",
+            "name": "",
+            "ref": "lb1",
+            "children": [
+                {"role": "option", "name": "France", "ref": "o1", "children": []},
+                {"role": "option", "name": "Germany", "ref": "o2", "children": []},
+            ],
+        }
+        browser = FakeBrowser(snapshot_return=opened_snapshot)
+        result = fill_workday_dropdown(
+            "btn1", "Japan",
+            browser=browser, field_name="Country",
+        )
+        assert result.status == "manual_attention"
+        assert "No matching option found" in result.error
+        assert "France" in result.error
+        assert "Germany" in result.error
+
+    def test_failed_on_exception(self):
+        """Returns failed when an exception occurs."""
+        browser = FakeBrowser(click_error=RuntimeError("element detached"))
+        result = fill_workday_dropdown(
+            "btn1", "Yes",
+            browser=browser, field_name="Dropdown",
+        )
+        assert result.status == "failed"
+        assert "element detached" in result.error
+
+    def test_case_insensitive_match(self):
+        """Exact case-insensitive match is preferred."""
+        opened_snapshot = {
+            "role": "listbox",
+            "name": "",
+            "ref": "lb1",
+            "children": [
+                {"role": "option", "name": "YES - I am authorized", "ref": "o1", "children": []},
+                {"role": "option", "name": "Yes", "ref": "o2", "children": []},
+            ],
+        }
+        browser = FakeBrowser(snapshot_return=opened_snapshot)
+        result = fill_workday_dropdown(
+            "btn1", "yes",
+            browser=browser, field_name="Auth",
+        )
+        assert result.status == "success"
+        # "Yes" is exact case-insensitive match for "yes", preferred over substring "YES - I am authorized"
+        assert result.value_actual == "Yes"
+
+    def test_opens_listbox_before_extracting_options(self):
+        """Verifies the button is clicked before snapshot is taken."""
+        operations: list[str] = []
+
+        class OrderTracker:
+            def click(self, ref: str) -> None:
+                operations.append(f"click:{ref}")
+            def type(self, ref: str, text: str) -> None:
+                operations.append(f"type:{ref}")
+            def select_option(self, ref: str, value: str) -> None:
+                pass
+            def snapshot(self) -> dict:
+                operations.append("snapshot")
+                return {
+                    "role": "listbox",
+                    "name": "",
+                    "ref": "lb1",
+                    "children": [
+                        {"role": "option", "name": "Yes", "ref": "o1", "children": []},
+                    ],
+                }
+            def triple_click(self, ref: str) -> None:
+                pass
+
+        result = fill_workday_dropdown(
+            "btn1", "Yes",
+            browser=OrderTracker(), field_name="Test",
+        )
+        assert result.status == "success"
+        # Click button first, then snapshot, then click option
+        assert operations[0] == "click:btn1"
+        assert operations[1] == "snapshot"
+
+    def test_fallback_to_type_when_no_refs(self):
+        """When neither overlay nor option ref is found, falls back to typing."""
+        opened_snapshot = {
+            "role": "listbox",
+            "name": "",
+            "ref": "lb1",
+            "children": [
+                # Option with matching name but no ref
+                {"role": "option", "name": "Yes", "ref": "", "children": []},
+            ],
+        }
+        browser = FakeBrowser(snapshot_return=opened_snapshot)
+        result = fill_workday_dropdown(
+            "btn1", "Yes",
+            browser=browser, field_name="Test",
+        )
+        assert result.status == "success"
+        # Should have fallen back to typing
+        assert ("btn1", "Yes") in browser.type_calls
